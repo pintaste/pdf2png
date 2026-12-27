@@ -1,394 +1,260 @@
 import Foundation
-import PDFKit
-import AppKit
 import CoreGraphics
 
-/// PDF 到 PNG 转换器
-actor PDFConverter {
-    // MARK: - Types
-
-    /// 转换结果
-    struct ConversionResult {
-        let outputURLs: [URL]
-        let minDPI: Int      // 最低使用的 DPI
-        let maxDPI: Int      // 最高使用的 DPI
-        let totalSizeBytes: Int
-        let renderTimeMs: Double
-
-        /// 兼容性：返回 DPI 显示字符串
-        var dpiDisplay: String {
-            if minDPI == maxDPI {
-                return "\(minDPI)"
-            } else {
-                return "\(minDPI)-\(maxDPI)"
-            }
-        }
+/// Stateless, thread-safe PDF-to-PNG converter with per-task isolated CGPDFDocument handles,
+/// parallel-strip PNG encoding, and low-probe-first log-log secant DPI search.
+struct PDFConverter: Sendable {
+    struct ConversionResult: Equatable, Sendable {
+        let outputURLs: [URL]; let minDPI: Int; let maxDPI: Int; let totalSizeBytes: Int; let renderTimeMs: Double
+        var dpiDisplay: String { minDPI == maxDPI ? "\(minDPI)" : "\(minDPI)-\(maxDPI)" }
     }
 
-    /// 转换错误
-    enum ConversionError: LocalizedError {
-        case fileNotFound(String)
-        case invalidPDF
-        case renderFailed(String)
-        case saveFailed(String)
-        case cancelled
+    struct ProgressInfo: Equatable, Sendable { let currentPage: Int; let totalPages: Int; let progress: Double }
+
+    struct RenderGeometry: Equatable, Sendable {
+        let cropBox: CGRect; let rotationAngle: Int; let pixelWidth: Int; let pixelHeight: Int; let scaleX: CGFloat; let scaleY: CGFloat
+    }
+
+    enum ConversionError: LocalizedError, Equatable, Sendable {
+        case fileNotFound(String), invalidPDF, passwordRequired, wrongPassword, invalidPageRange(String)
+        case renderFailed(String), saveFailed(String), cancelled
         case sizeLimitExceeded(currentSizeMB: Double, limitMB: Double, minDPI: Int)
         case minDPIConflict(minDPI: Int, minDPISizeMB: Double, limitMB: Double, suggestion: String)
 
         var errorDescription: String? {
             switch self {
-            case .fileNotFound(let path):
-                return String(localized: "error.fileNotFound", bundle: .module).replacingOccurrences(of: "%@", with: path)
-            case .invalidPDF:
-                return String(localized: "error.invalidPDF", bundle: .module)
-            case .renderFailed(let reason):
-                return String(localized: "error.renderFailed", bundle: .module).replacingOccurrences(of: "%@", with: reason)
-            case .saveFailed(let reason):
-                return String(localized: "error.saveFailed", bundle: .module).replacingOccurrences(of: "%@", with: reason)
-            case .cancelled:
-                return String(localized: "error.conversionCancelled", bundle: .module)
-            case .sizeLimitExceeded(let currentSizeMB, let limitMB, let minDPI):
-                return "无法将文件压缩到 \(String(format: "%.1f", limitMB)) MB 以内。当前大小: \(String(format: "%.1f", currentSizeMB)) MB (已使用最低 DPI: \(minDPI))。请提高大小限制或降低 DPI 范围。"
-            case .minDPIConflict(let minDPI, let sizeMB, let limitMB, let suggestion):
-                return """
-最小 DPI 设置与文件大小限制冲突
-
-您设置的最小 DPI (\(minDPI)) 生成的文件大小为 \(String(format: "%.2f", sizeMB)) MB
-超过了您设置的文件大小限制 \(String(format: "%.2f", limitMB)) MB
-
-\(suggestion)
-"""
+            case .fileNotFound(let p): L10n.format("error.fileNotFound", p)
+            case .invalidPDF: L10n.string("error.invalidPDF")
+            case .passwordRequired: L10n.string("error.passwordRequired")
+            case .wrongPassword: L10n.string("error.wrongPassword")
+            case .invalidPageRange(let r): L10n.format("error.invalidPageRange", r)
+            case .renderFailed(let r): L10n.format("error.renderFailed", r)
+            case .saveFailed(let r): L10n.format("error.saveFailed", r)
+            case .cancelled: L10n.string("error.conversionCancelled")
+            case .sizeLimitExceeded(let cur, let lim, let d): L10n.format("error.sizeLimitExceeded", lim, cur, d)
+            case .minDPIConflict(let d, let cur, let lim, let tip): L10n.format("error.minDPIConflict", d, cur, lim, tip)
             }
         }
     }
 
-    // MARK: - Properties
-
-    private var isCancelled = false
-    private static let pdfBaseDPI: CGFloat = 72.0
-
-    // MARK: - Public Methods
-
-    /// 进度信息
-    struct ProgressInfo {
-        let currentPage: Int
-        let totalPages: Int
-        let progress: Double
+    static let pdfBaseDPI: CGFloat = 72.0
+    let maxConcurrentPages: Int
+    init(maxConcurrentPages: Int = max(1, ProcessInfo.processInfo.activeProcessorCount)) {
+        self.maxConcurrentPages = max(1, maxConcurrentPages)
     }
 
-    /// 最大并行页面数
-    private static let maxConcurrentPages = 4
+    /// Deduplicates output basenames case-insensitively per destination directory across a batch.
+    static func resolveOutputBaseNames(
+        for urls: [URL],
+        sharedOutputDirectory: URL?,
+        reservedPerDir: [String: Set<String>] = [:]
+    ) -> [String] {
+        var usedPerDir = reservedPerDir
+        return urls.map { url in
+            let dirKey = (sharedOutputDirectory ?? url.deletingLastPathComponent()).standardizedFileURL.path.lowercased()
+            let raw = url.deletingPathExtension().lastPathComponent
+            var used = usedPerDir[dirKey] ?? []
+            var name = raw, suffix = 2
+            while used.contains(name.lowercased()) { name = "\(raw) (\(suffix))"; suffix += 1 }
+            used.insert(name.lowercased()); usedPerDir[dirKey] = used
+            return name
+        }
+    }
 
-    /// 转换 PDF 到 PNG
     func convert(
         pdfURL: URL,
         settings: ConversionSettings,
-        progress: @escaping (ProgressInfo) -> Void
+        outputBaseName: String? = nil,
+        password: String? = nil,
+        progress: @escaping @Sendable (ProgressInfo) -> Void
     ) async throws -> ConversionResult {
-        isCancelled = false
+        do { return try await performConversion(pdfURL: pdfURL, settings: settings, outputBaseName: outputBaseName, password: password, progress: progress) }
+        catch is CancellationError { throw ConversionError.cancelled }
+    }
 
-        // 验证文件
-        guard FileManager.default.fileExists(atPath: pdfURL.path) else {
-            throw ConversionError.fileNotFound(pdfURL.path)
+    private struct PageOutcome: Sendable { let index: Int; let url: URL; let sizeBytes: Int; let dpi: Int }
+
+    private func performConversion(
+        pdfURL: URL,
+        settings: ConversionSettings,
+        outputBaseName: String?,
+        password: String?,
+        progress: @escaping @Sendable (ProgressInfo) -> Void
+    ) async throws -> ConversionResult {
+        try Task.checkCancellation()
+        guard FileManager.default.fileExists(atPath: pdfURL.path) else { throw ConversionError.fileNotFound(pdfURL.path) }
+        let pdfData: Data
+        do { pdfData = try Data(contentsOf: pdfURL, options: .mappedIfSafe) } catch { throw ConversionError.invalidPDF }
+
+        let pageCount = try Self.openDocument(from: pdfData, password: password).numberOfPages
+        guard pageCount > 0 else { throw ConversionError.invalidPDF }
+
+        let validated = settings.validated()
+        let selectedPages: [Int]
+        do { selectedPages = try PageRangeParser.resolve(validated.pageRange, pageCount: pageCount) }
+        catch PageRangeParser.ParseError.invalidSyntax(let spec) { throw ConversionError.invalidPageRange(spec) }
+        catch PageRangeParser.ParseError.outOfBounds(let spec, let total) {
+            throw ConversionError.invalidPageRange("\(spec) (1-\(total))")
         }
 
-        guard let pdfDocument = PDFDocument(url: pdfURL) else {
-            throw ConversionError.invalidPDF
+        let start = CFAbsoluteTimeGetCurrent()
+        let outDir = validated.outputDirectory ?? pdfURL.deletingLastPathComponent()
+        let baseName = outputBaseName ?? pdfURL.deletingPathExtension().lastPathComponent
+        let totalSelected = selectedPages.count
+        let actualDir = totalSelected > 1 ? outDir.appendingPathComponent(baseName, isDirectory: true) : outDir
+        do { try FileManager.default.createDirectory(at: actualDir, withIntermediateDirectories: true) }
+        catch { throw ConversionError.saveFailed(error.localizedDescription) }
+
+        let cores = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        let pageURL: @Sendable (Int) -> URL = { pageIdx in
+            actualDir.appendingPathComponent(totalSelected == 1 ? "\(baseName).png" : "page\(pageIdx + 1).png")
         }
 
-        let pageCount = pdfDocument.pageCount
-        let startTime = CFAbsoluteTimeGetCurrent()
+        let concurrency = min(maxConcurrentPages, totalSelected)
+        let stripsPerPage = max(1, cores / concurrency)
+        var outcomes: [PageOutcome] = []
+        outcomes.reserveCapacity(totalSelected)
 
-        // 确定输出目录
-        let outputDir = settings.outputDirectory ?? pdfURL.deletingLastPathComponent()
-        let baseName = pdfURL.deletingPathExtension().lastPathComponent
-
-        // 创建输出目录（多页时使用子文件夹）
-        let actualOutputDir: URL
-        if pageCount > 1 {
-            actualOutputDir = outputDir.appendingPathComponent(baseName)
-            try? FileManager.default.createDirectory(at: actualOutputDir, withIntermediateDirectories: true)
-        } else {
-            actualOutputDir = outputDir
-        }
-
-        // 单页快速路径
-        if pageCount == 1 {
-            guard let page = pdfDocument.page(at: 0) else {
-                throw ConversionError.renderFailed(String(localized: "error.cannotGetPage", bundle: .module).replacingOccurrences(of: "%d", with: "1"))
-            }
-            let outputURL = actualOutputDir.appendingPathComponent("\(baseName).png")
-
-            // --- UNIFIED LOGIC ---
-            // Directly call convertPage, which contains the correct binary search / quality logic.
-            let (data, dpi) = try await convertPage(page: page, settings: settings)
-            try data.write(to: outputURL)
-
-            // Verify the output file size if not in quality-first mode
-            if !settings.qualityFirst {
-                try verifyOutputFileSize(url: outputURL, settings: settings, usedDPI: dpi)
-            }
-
-            // Report progress and return result
+        if totalSelected == 1 {
+            let pageIdx = selectedPages[0]
+            let one = try Self.processPage(pdfData: pdfData, pageIndex: pageIdx, outputURL: pageURL(pageIdx), settings: validated, password: password, strips: cores)
+            outcomes.append(one)
             progress(ProgressInfo(currentPage: 1, totalPages: 1, progress: 1.0))
-            let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
-            return ConversionResult(outputURLs: [outputURL], minDPI: dpi, maxDPI: dpi, totalSizeBytes: data.count, renderTimeMs: elapsed)
-            // --- END UNIFIED LOGIC ---
-        }
-
-        // 多页文件：每页独立计算最优 DPI（严格模式）
-        var results: [(index: Int, url: URL, size: Int, dpi: Int)] = []
-        var completedCount = 0
-
-        try await withThrowingTaskGroup(of: (Int, URL, Int, Int).self) { group in
-            for pageIndex in 0..<pageCount {
-                guard !isCancelled else { break }
-
-                group.addTask { [self] in
-                    guard let page = pdfDocument.page(at: pageIndex) else {
-                        throw ConversionError.renderFailed(String(localized: "error.cannotGetPage", bundle: .module).replacingOccurrences(of: "%d", with: "\(pageIndex + 1)"))
-                    }
-
-                    let outputURL = actualOutputDir.appendingPathComponent("page\(pageIndex + 1).png")
-
-                    // 每页独立计算最优 DPI（使用严格模式确保不超标）
-                    let (data, dpi) = try await self.convertPage(page: page, settings: settings)
-                    try data.write(to: outputURL)
-
-                    // 验证每页输出文件大小（质量优先模式跳过）
-                    if !settings.qualityFirst {
-                        try self.verifyOutputFileSize(url: outputURL, settings: settings, usedDPI: dpi)
-                    }
-
-                    return (pageIndex, outputURL, data.count, dpi)
+        } else {
+            var completed = 0
+            try await withThrowingTaskGroup(of: PageOutcome.self) { group in
+                var next = 0
+                func enqueueNext() {
+                    guard next < totalSelected else { return }
+                    let pageIdx = selectedPages[next]; next += 1
+                    group.addTask { try Self.processPage(pdfData: pdfData, pageIndex: pageIdx, outputURL: pageURL(pageIdx), settings: validated, password: password, strips: stripsPerPage) }
+                }
+                for _ in 0..<concurrency { enqueueNext() }
+                while let outcome = try await group.next() {
+                    try Task.checkCancellation()
+                    outcomes.append(outcome); completed += 1
+                    progress(ProgressInfo(currentPage: completed, totalPages: totalSelected, progress: Double(completed) / Double(totalSelected)))
+                    enqueueNext()
                 }
             }
-
-            for try await result in group {
-                guard !isCancelled else {
-                    throw ConversionError.cancelled
-                }
-                results.append(result)
-
-                // 更新进度
-                completedCount += 1
-                let progressValue = Double(completedCount) / Double(pageCount)
-                progress(ProgressInfo(currentPage: completedCount, totalPages: pageCount, progress: progressValue))
-            }
+            try Task.checkCancellation()
+            outcomes.sort { $0.index < $1.index }
         }
 
-        guard !isCancelled else {
-            throw ConversionError.cancelled
-        }
-
-        // 按页面顺序排序
-        results.sort { $0.index < $1.index }
-
-        let outputURLs = results.map { $0.url }
-        let totalSize = results.reduce(0) { $0 + $1.size }
-
-        // 统计 DPI 范围
-        let dpiValues = results.map { $0.dpi }
-        let resultMinDPI = dpiValues.min() ?? settings.maxDPI
-        let resultMaxDPI = dpiValues.max() ?? settings.maxDPI
-
-        let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
-
+        let dpis = outcomes.map(\.dpi)
         return ConversionResult(
-            outputURLs: outputURLs,
-            minDPI: resultMinDPI,
-            maxDPI: resultMaxDPI,
-            totalSizeBytes: totalSize,
-            renderTimeMs: elapsed
+            outputURLs: outcomes.map(\.url),
+            minDPI: dpis.min() ?? validated.maxDPI,
+            maxDPI: dpis.max() ?? validated.maxDPI,
+            totalSizeBytes: outcomes.reduce(0) { $0 + $1.sizeBytes },
+            renderTimeMs: (CFAbsoluteTimeGetCurrent() - start) * 1000
         )
     }
 
-    /// 取消转换
-    func cancel() {
-        isCancelled = true
+    private static func openDocument(from pdfData: Data, password: String? = nil) throws -> CGPDFDocument {
+        guard let provider = CGDataProvider(data: pdfData as CFData), let doc = CGPDFDocument(provider) else { throw ConversionError.invalidPDF }
+        if doc.isEncrypted && !doc.unlockWithPassword("") {
+            guard let pw = password, !pw.isEmpty else { throw ConversionError.passwordRequired }
+            guard doc.unlockWithPassword(pw) else { throw ConversionError.wrongPassword }
+        }
+        return doc
     }
 
-    // MARK: - Private Methods
-
-    /// 验证输出文件大小（保存后的最终检查）
-    private nonisolated func verifyOutputFileSize(
-        url: URL,
-        settings: ConversionSettings,
-        usedDPI: Int
-    ) throws {
-        // 使用 resourceValues - 最可靠的文件大小获取方法
-        guard let resources = try? url.resourceValues(forKeys: [.fileSizeKey]),
-              let fileSize = resources.fileSize else {
-            throw ConversionError.renderFailed("无法验证文件大小")
+    private static func processPage(pdfData: Data, pageIndex: Int, outputURL: URL, settings: ConversionSettings, password: String?, strips: Int) throws -> PageOutcome {
+        try Task.checkCancellation()
+        guard let cgPage = try openDocument(from: pdfData, password: password).page(at: pageIndex + 1) else {
+            throw ConversionError.renderFailed(L10n.format("error.cannotGetPage", pageIndex + 1))
         }
-
-        let multiplier = settings.sizeCalculationMode == .safe ? 1_000_000.0 : 1_048_576.0
-        let maxSizeBytes = Int64(settings.maxSizeMB * multiplier)
-        let fileSizeMB = Double(fileSize) / multiplier
-
-        // 严格验证：文件大小必须 <= 限制
-        if Int64(fileSize) > maxSizeBytes {
-            // 删除超标文件
-            try? FileManager.default.removeItem(at: url)
-
-            // 抛出错误
-            throw ConversionError.sizeLimitExceeded(
-                currentSizeMB: fileSizeMB,
-                limitMB: settings.maxSizeMB,
-                minDPI: usedDPI
-            )
+        let (data, dpi): (Data, Int) = settings.qualityFirst
+            ? (try renderPage(cgPage: cgPage, dpi: settings.maxDPI, transparentBackground: settings.transparentBackground, strips: strips), settings.maxDPI)
+            : try renderWithSizeLimit(cgPage: cgPage, settings: settings, strips: strips)
+        try Task.checkCancellation()
+        if !settings.qualityFirst && data.count > settings.maxSizeBytes {
+            throw ConversionError.sizeLimitExceeded(currentSizeMB: Double(data.count) / settings.sizeCalculationMode.bytesPerMB, limitMB: settings.maxSizeMB, minDPI: dpi)
         }
+        do { try data.write(to: outputURL, options: .atomic) } catch { throw ConversionError.saveFailed(error.localizedDescription) }
+        return PageOutcome(index: pageIndex, url: outputURL, sizeBytes: data.count, dpi: dpi)
     }
 
-    /// 转换单个页面（在后台线程执行）
-    private func convertPage(
-        page: PDFPage,
-        settings: ConversionSettings
-    ) async throws -> (Data, Int) {
-        // 在后台线程执行渲染以避免阻塞
-        return try await Task.detached(priority: .userInitiated) { [self] in
-            if settings.qualityFirst {
-                return try self.renderWithQuality(page: page, dpi: settings.maxDPI)
+    /// Low-probe-first + log-log secant search with periodic binary-midpoint guard (O(log Δ) worst-case, exact safety <= limit).
+    private static func renderWithSizeLimit(cgPage: CGPDFPage, settings: ConversionSettings, strips: Int) throws -> (Data, Int) {
+        let limit = settings.maxSizeBytes, bytesPerMB = settings.sizeCalculationMode.bytesPerMB
+        let minDPI = settings.effectiveMinDPI, maxDPI = settings.maxDPI, alpha = settings.transparentBackground
+
+        try Task.checkCancellation()
+        let minData = try renderPage(cgPage: cgPage, dpi: minDPI, transparentBackground: alpha, strips: strips)
+        if minData.count > limit {
+            let curMB = Double(minData.count) / bytesPerMB
+            throw ConversionError.minDPIConflict(minDPI: minDPI, minDPISizeMB: curMB, limitMB: settings.maxSizeMB, suggestion: L10n.format("error.minDPIConflictSuggestion", max(1, Int(ceil(curMB)))))
+        }
+        if minDPI >= maxDPI { return (minData, minDPI) }
+
+        var low = minDPI, high = maxDPI, lowSize = max(1, minData.count), highSize: Int? = nil
+        var bestData = minData, bestDPI = minDPI, iter = 0
+
+        while high - low > 1 || highSize == nil {
+            try Task.checkCancellation()
+            let probe: Int
+            if highSize == nil {
+                let est = Double(low) * pow(Double(limit) / Double(lowSize), 1.0 / 1.8)
+                probe = (!est.isFinite || est >= Double(high)) ? high : max(low + 1, min(high - 1, Int(est.rounded())))
+            } else if let hs = highSize, hs > lowSize, iter % 3 != 2 {
+                let ratio = log(Double(limit) / Double(lowSize)) / log(Double(hs) / Double(lowSize))
+                let clamped = ratio.isFinite ? max(0.15, min(0.85, ratio)) : 0.5
+                probe = max(low + 1, min(high - 1, Int((Double(low) * pow(Double(high) / Double(low), clamped)).rounded())))
             } else {
-                return try self.renderWithSizeLimit(page: page, settings: settings)
+                probe = low + (high - low) / 2
             }
-        }.value
-    }
-
-    // MARK: - Quality-First Mode
-
-    /// 质量优先模式：使用指定 DPI 渲染，并启用压缩
-    /// 核心逻辑：DPI 固定，在保证清晰度不变的情况下启用 PNG 压缩
-    private nonisolated func renderWithQuality(page: PDFPage, dpi: Int) throws -> (Data, Int) {
-        // ✅ 使用 0.85 压缩系数（1.0 是最大压缩，0.85 平衡质量和大小）
-        let data = try renderPage(page: page, dpi: dpi, compression: 0.85)
-        return (data, dpi)
-    }
-
-    // MARK: - Size-Limit Mode (Strict Binary Search)
-
-    /// 大小限制模式：严格二分查找算法
-    /// 确保结果严格小于 maxSizeMB，否则抛出错误
-    private nonisolated func renderWithSizeLimit(
-        page: PDFPage,
-        settings: ConversionSettings
-    ) throws -> (Data, Int) {
-        let multiplier = settings.sizeCalculationMode == .safe ? 1_000_000.0 : 1_048_576.0
-        let maxSizeBytes = Int(settings.maxSizeMB * multiplier)
-
-        // 安全系数：留 3% 缓冲避免 PNG 压缩波动导致超标
-        let safeSizeBytes = Int(Double(maxSizeBytes) * 0.97)
-
-        // Step 1: 快速检查最高 DPI
-        let maxData = try renderPage(page: page, dpi: settings.maxDPI)
-        if maxData.count < safeSizeBytes {
-            return (maxData, settings.maxDPI)
-        }
-
-        // Step 2: 检查用户设置的最小 DPI 是否可行
-        // ✅ 修复：严格遵守用户的 minDPI 设置，不再降到 absoluteMinDPI
-        let minData = try renderPage(page: page, dpi: settings.minDPI)
-        if minData.count >= safeSizeBytes {
-            // 用户的 minDPI 无法满足大小限制，抛出清晰的错误提示
-            let currentSizeMB = Double(minData.count) / multiplier
-            throw ConversionError.minDPIConflict(
-                minDPI: settings.minDPI,
-                minDPISizeMB: currentSizeMB,
-                limitMB: settings.maxSizeMB,
-                suggestion: "请选择：提高文件大小限制到 \(Int(ceil(currentSizeMB))) MB 或 降低最小 DPI"
-            )
-        }
-
-        // Step 3: 精确二分查找（精度 1 DPI，使用安全阈值）
-        var low = settings.minDPI
-        var high = settings.maxDPI
-        var bestData = minData
-        var bestDPI = settings.minDPI
-
-        while high - low > 1 {
-            let midDPI = (low + high) / 2
-            let midData = try renderPage(page: page, dpi: midDPI)
-
-            if midData.count < safeSizeBytes {
-                // 可行，尝试更高 DPI
-                low = midDPI
-                bestData = midData
-                bestDPI = midDPI
+            iter += 1
+            let data = try renderPage(cgPage: cgPage, dpi: probe, transparentBackground: alpha, strips: strips)
+            if data.count <= limit {
+                low = probe; lowSize = max(1, data.count); bestData = data; bestDPI = probe
+                if probe == high { return (bestData, bestDPI) }
             } else {
-                // 超标或接近临界值，降低 DPI
-                high = midDPI
+                high = probe; highSize = data.count
             }
         }
-
-        // Step 4: 最终强制验证（确保绝对不超过真实限制）
-        if bestData.count > maxSizeBytes {
-            let currentSizeMB = Double(bestData.count) / multiplier
-            throw ConversionError.sizeLimitExceeded(
-                currentSizeMB: currentSizeMB,
-                limitMB: settings.maxSizeMB,
-                minDPI: bestDPI
-            )
-        }
-
         return (bestData, bestDPI)
     }
 
-    /// 渲染页面为 PNG 数据（nonisolated 因为不访问 actor 状态）
-    /// - Parameters:
-    ///   - page: PDF 页面
-    ///   - dpi: DPI 值
-    ///   - compression: PNG 压缩系数 (0.0-1.0)，0.0=无压缩，1.0=最大压缩
-    private nonisolated func renderPage(page: PDFPage, dpi: Int, compression: Double = 0.0) throws -> Data {
-        let pageRect = page.bounds(for: .mediaBox)
-        let scale = CGFloat(dpi) / Self.pdfBaseDPI
+    static func renderGeometry(for cgPage: CGPDFPage, dpi: Int) throws -> RenderGeometry {
+        let media = cgPage.getBoxRect(.mediaBox), rawCrop = cgPage.getBoxRect(.cropBox)
+        let clipped = (rawCrop.isEmpty || rawCrop.isNull || rawCrop.isInfinite) ? media : rawCrop.intersection(media)
+        let box = (clipped.isEmpty || clipped.isNull || clipped.isInfinite) ? media : clipped
+        guard box.width > 0, box.height > 0, box.width.isFinite, box.height.isFinite else { throw ConversionError.renderFailed(L10n.string("error.invalidPDF")) }
+        let rot = ((Int(cgPage.rotationAngle) % 360) + 360) % 360, quarter = (rot == 90 || rot == 270)
+        let displayW = quarter ? box.height : box.width, displayH = quarter ? box.width : box.height
+        let scale = CGFloat(dpi) / pdfBaseDPI
+        let pxW = max(1, Int((displayW * scale).rounded())), pxH = max(1, Int((displayH * scale).rounded()))
+        return RenderGeometry(cropBox: box, rotationAngle: rot, pixelWidth: pxW, pixelHeight: pxH, scaleX: CGFloat(pxW) / displayW, scaleY: CGFloat(pxH) / displayH)
+    }
 
-        let width = Int(pageRect.width * scale)
-        let height = Int(pageRect.height * scale)
-
-        // 创建位图上下文
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-              ) else {
-            throw ConversionError.renderFailed(String(localized: "error.cannotCreateContext", bundle: .module))
+    static func renderPage(
+        cgPage: CGPDFPage,
+        dpi: Int,
+        transparentBackground: Bool = false,
+        strips: Int = max(1, ProcessInfo.processInfo.activeProcessorCount)
+    ) throws -> Data {
+        let g = try renderGeometry(for: cgPage, dpi: dpi)
+        let (bpr, o1) = g.pixelWidth.multipliedReportingOverflow(by: 4), (bytes, o2) = bpr.multipliedReportingOverflow(by: g.pixelHeight)
+        guard !o1, !o2, bytes > 0, let cs = CGColorSpace(name: CGColorSpace.sRGB) else { throw ConversionError.renderFailed(L10n.string("error.cannotCreateContext")) }
+        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: bytes); defer { buf.deallocate() }
+        memset(buf, transparentBackground ? 0x00 : 0xFF, bytes)
+        let alphaInfo = transparentBackground ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let ctx = CGContext(data: buf, width: g.pixelWidth, height: g.pixelHeight, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: alphaInfo) else {
+            throw ConversionError.renderFailed(L10n.string("error.cannotCreateContext"))
         }
-
-        // 白色背景
-        context.setFillColor(CGColor.white)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-
-        // 缩放并渲染
-        context.scaleBy(x: scale, y: scale)
-        page.draw(with: .mediaBox, to: context)
-
-        // 获取图像
-        guard let cgImage = context.makeImage() else {
-            throw ConversionError.renderFailed(String(localized: "error.cannotGenerateImage", bundle: .module))
+        ctx.interpolationQuality = .high; ctx.setShouldAntialias(true); ctx.saveGState(); ctx.scaleBy(x: g.scaleX, y: g.scaleY)
+        switch g.rotationAngle {
+        case 90: ctx.translateBy(x: 0, y: g.cropBox.width); ctx.rotate(by: -.pi / 2)
+        case 180: ctx.translateBy(x: g.cropBox.width, y: g.cropBox.height); ctx.rotate(by: .pi)
+        case 270: ctx.translateBy(x: g.cropBox.height, y: 0); ctx.rotate(by: .pi / 2)
+        default: break
         }
-
-        // 转换为 PNG（应用压缩）
-        let bitmapRep = NSBitmapImageRep(cgImage: cgImage)
-
-        // ✅ 应用 PNG 压缩（如果 compression > 0）
-        let properties: [NSBitmapImageRep.PropertyKey: Any]
-        if compression > 0 {
-            // 质量优先模式：启用压缩以减小文件大小
-            properties = [.compressionFactor: NSNumber(value: compression)]
-        } else {
-            // 大小限制模式：无压缩，精确控制文件大小
-            properties = [:]
+        ctx.translateBy(x: -g.cropBox.minX, y: -g.cropBox.minY); ctx.clip(to: g.cropBox); ctx.drawPDFPage(cgPage); ctx.restoreGState()
+        guard let png = FastPNGEncoder.encodeRGBA(buf, width: g.pixelWidth, height: g.pixelHeight, bytesPerRow: bpr, dpi: dpi, includeAlpha: transparentBackground, maxStrips: strips) else {
+            throw ConversionError.renderFailed(L10n.string("error.cannotGeneratePNG"))
         }
-
-        guard let pngData = bitmapRep.representation(using: .png, properties: properties) else {
-            throw ConversionError.renderFailed(String(localized: "error.cannotGeneratePNG", bundle: .module))
-        }
-
-        return pngData
+        return png
     }
 }
