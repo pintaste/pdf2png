@@ -1,897 +1,408 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Main View
-
 struct MainView: View {
     @EnvironmentObject var appState: AppState
-    @ObservedObject private var themeManager = ThemeManager.shared
-    @ObservedObject private var languageManager = LanguageManager.shared
-    @State private var isDragging = false
-    @State private var isHoveringDropZone = false
+    @ObservedObject private var theme = ThemeManager.shared
+    @ObservedObject private var lang = LanguageManager.shared
+    @State private var isListDropTargeted = false
+    @State private var isDropZoneHovered = false
+    @State private var isDropZoneTargeted = false
     @State private var isSettingsExpanded = false
 
-    // 用于触发主题刷新的计算属性
-    private var themeRefreshKey: Bool { themeManager.isDarkMode }
-    // 用于触发语言刷新的计算属性
-    private var languageRefreshKey: String { languageManager.currentLanguage }
+    private let panelSpring = Animation.spring(response: 0.24, dampingFraction: 0.92)
 
     var body: some View {
-        Group {
-            if appState.pendingFiles.isEmpty && appState.tasks.isEmpty {
-                emptyStateView
-            } else {
-                workingStateView
+        let _ = (theme.isDarkMode, lang.currentLanguage)
+        ZStack(alignment: .bottom) {
+            Group {
+                if appState.pendingFiles.isEmpty && appState.tasks.isEmpty { emptyStateView } else { workingStateView }
+            }
+            if let toast = appState.toastMessage {
+                Text(toast)
+                    .font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textPrimary)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(ThemeColors.backgroundSecondary).cornerRadius(8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(ThemeColors.borderNormal, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                    .padding(.bottom, 56)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .id("\(themeRefreshKey)-\(languageManager.refreshID)")  // 主题或语言变化时强制刷新
+        .preferredColorScheme(theme.isDarkMode ? .dark : .light)
         .background(ThemeColors.backgroundPrimary)
-        .fileImporter(
-            isPresented: $appState.showFilePicker,
-            allowedContentTypes: [UTType.pdf],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                appState.addFiles(urls)
-            case .failure(let error):
-                appState.showError(error.localizedDescription)
+        .background(BorderlessWindowConfigurator())
+        .fileImporter(isPresented: $appState.showFilePicker, allowedContentTypes: [.pdf, .folder], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { appState.addFiles(urls) }
+            else if case .failure(let err) = result { appState.showError(err.localizedDescription) }
+        }
+        .sheet(isPresented: Binding(get: { appState.passwordPromptTaskID != nil }, set: { if !$0 { appState.cancelPasswordPrompt() } })) {
+            if let taskID = appState.passwordPromptTaskID {
+                PasswordPromptSheet(
+                    fileName: appState.passwordPromptFileName,
+                    isWrongAttempt: appState.passwordPromptWrongAttempt,
+                    onUnlock: { appState.submitPassword($0, for: taskID) },
+                    onCancel: { appState.cancelPasswordPrompt() }
+                )
+                .preferredColorScheme(theme.isDarkMode ? .dark : .light)
             }
         }
-        .alert(String(localized: "error.title", bundle: LanguageManager.shared.bundle), isPresented: $appState.showError) {
-            Button(String(localized: "error.ok", bundle: LanguageManager.shared.bundle), role: .cancel) {}
-        } message: {
-            Text(appState.errorMessage ?? String(localized: "error.unknown", bundle: LanguageManager.shared.bundle))
-        }
-        .alert(String(localized: "overwrite.title", bundle: LanguageManager.shared.bundle), isPresented: $appState.showOverwriteConfirm) {
-            Button(String(localized: "overwrite.cancel", bundle: LanguageManager.shared.bundle), role: .cancel) {
-                appState.filesToOverwrite = []
-            }
-            Button(String(localized: "overwrite.confirm", bundle: LanguageManager.shared.bundle), role: .destructive) {
-                appState.confirmOverwriteAndConvert()
-            }
-        } message: {
-            Text(String(localized: "overwrite.message", bundle: LanguageManager.shared.bundle).replacingOccurrences(of: "%@", with: appState.filesToOverwrite.joined(separator: "\n")))
-        }
+        .alert(lang.localized("error.title"), isPresented: $appState.showError) {
+            Button(lang.localized("error.ok"), role: .cancel) {}
+        } message: { Text(appState.errorMessage ?? lang.localized("error.unknown")) }
+        .alert(lang.localized("overwrite.title"), isPresented: $appState.showOverwriteConfirm) {
+            Button(lang.localized("overwrite.cancel"), role: .cancel) { appState.cancelOverwriteConfirm() }
+            Button(lang.localized("overwrite.confirm"), role: .destructive) { appState.confirmOverwriteAndConvert() }
+        } message: { Text(lang.format("overwrite.message", appState.filesToOverwrite.joined(separator: "\n"))) }
     }
 
-    // MARK: - Empty State View
+    // MARK: - Empty State
 
     private var emptyStateView: some View {
         VStack(spacing: 0) {
-            // 顶部区域
-            VStack(spacing: 15) {
-                // macOS 控制按钮
-                HStack {
-                    MacControlButtons()
-                    Spacer()
+            VStack(spacing: 12) {
+                HStack { MacControlButtons(onBeforeClose: appState.cancelConversion); Spacer(); toolbarControls }
+                Text(lang.localized("app.title"))
+                    .font(.system(size: 22, weight: .medium)).tracking(4).foregroundColor(ThemeColors.textPrimary)
+                Text(lang.localized("app.subtitle"))
+                    .font(.system(size: 12, weight: .regular)).foregroundColor(ThemeColors.textSecondary)
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, isSettingsExpanded ? 12 : 20)
+
+            if isSettingsExpanded { settingsPanel.clipped() }
+
+            Button(action: { appState.showFilePicker = true }) {
+                ZStack {
+                    Rectangle().fill(isDropZoneTargeted ? ThemeColors.accentHover : ThemeColors.accent)
+                    if isDropZoneHovered && !isDropZoneTargeted { Rectangle().fill(Color.white.opacity(0.12)) }
+                    if isDropZoneTargeted {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(ThemeColors.onAccent.opacity(0.55), style: StrokeStyle(lineWidth: 2, dash: [6, 5]))
+                            .padding(12)
+                    }
+                    Image(systemName: isDropZoneTargeted ? "arrow.down.doc.fill" : (isDropZoneHovered ? "plus" : "arrow.down"))
+                        .font(.system(size: isDropZoneTargeted ? 44 : (isDropZoneHovered ? 46 : 38), weight: .light))
+                        .foregroundColor(ThemeColors.onAccent)
+                        .scaleEffect(isDropZoneTargeted ? 1.06 : 1.0)
+                        .animation(panelSpring, value: isDropZoneTargeted)
                 }
-
-                // 标题
-                Text("P D F  →  P N G")
-                    .font(.system(size: 24, weight: .light))
-                    .tracking(6)
-                    .foregroundColor(ThemeColors.textPrimary)
-
-                // 副标题
-                Text(LanguageManager.shared.localized("app.subtitle"))
-                    .font(.system(size: 13, weight: .light))
-                    .foregroundColor(ThemeColors.textSecondary)
+                .frame(maxWidth: .infinity, minHeight: 164, maxHeight: 196)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 15)
-            .padding(.top, 12)
-            .padding(.bottom, 25)
+            .buttonStyle(.plain)
+            .onHover { h in withAnimation(.easeOut(duration: 0.14)) { isDropZoneHovered = h } }
+            .onDrop(of: PDFDropHelper.acceptedTypes, isTargeted: $isDropZoneTargeted) {
+                PDFDropHelper.handleDrop(providers: $0, onURLs: appState.addFiles)
+            }
 
-            // 黄色拖放区域
-            YellowDropZone(
-                isHovering: $isHoveringDropZone,
-                onTap: { appState.showFilePicker = true },
-                onDrop: { urls in appState.addFiles(urls) }
-            )
-            .frame(height: 180)
-
-            // 底部提示 - 两行
             VStack(spacing: 4) {
-                Text(LanguageManager.shared.localized("app.dropHint1"))
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundColor(ThemeColors.textPrimary)
-                Text(LanguageManager.shared.localized("app.dropHint2"))
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundColor(ThemeColors.textPrimary)
+                Text(lang.localized(isDropZoneTargeted ? "app.dropRelease" : "app.dropHint1"))
+                    .font(.system(size: 13, weight: isDropZoneTargeted ? .medium : .regular)).foregroundColor(ThemeColors.textPrimary)
+                if !isDropZoneTargeted {
+                    Text(lang.localized("app.dropHint2")).font(.system(size: 12)).foregroundColor(ThemeColors.textMuted)
+                }
             }
-            .padding(.horizontal, 15)
-            .padding(.top, 25)
-            .padding(.bottom, 35)
+            .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 16)
+
+            Spacer(minLength: 8)
+
+            // Current mode pill lets users verify or toggle settings before dropping files
+            Button { withAnimation(panelSpring) { isSettingsExpanded.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text(currentModeSummary).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(ThemeColors.textSecondary)
+                    Image(systemName: isSettingsExpanded ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundColor(ThemeColors.textMuted)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(ThemeColors.backgroundSecondary).cornerRadius(8)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ThemeColors.borderSubtle, lineWidth: 1))
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .padding(.bottom, 16)
         }
     }
 
-    // MARK: - Working State View
+    // MARK: - Working State
 
     private var workingStateView: some View {
         VStack(spacing: 0) {
-            // 标题栏
-            titleBar
-
-            // 设置区域
-            settingsBar
-
-            // 文件列表
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    MacControlButtons(onBeforeClose: appState.cancelConversion)
+                    Text(lang.localized("titleBar.title")).font(.system(size: 13, weight: .semibold)).foregroundColor(ThemeColors.textPrimary)
+                    Spacer()
+                    toolbarControls
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                Rectangle().fill(ThemeColors.borderSubtle).frame(height: 1)
+            }
+            if isSettingsExpanded { settingsPanel.clipped() }
             fileListView
-
-            // 底部按钮栏
+            outputDestinationBar
             bottomBar
         }
     }
 
-    // MARK: - Title Bar
+    @ViewBuilder private var toolbarControls: some View {
+        IconToggleButton(systemName: "globe", fontSize: 13, helpText: lang.localized(lang.isChinese ? "language.switchToEnglish" : "language.switchToChinese"), action: lang.toggleLanguage)
+        IconToggleButton(systemName: theme.isDarkMode ? "sun.max.fill" : "moon.fill", helpText: lang.localized(theme.isDarkMode ? "theme.switchToLight" : "theme.switchToDark")) {
+            withAnimation(.easeOut(duration: 0.18)) { theme.toggleTheme() }
+        }
+        IconToggleButton(systemName: "gearshape.fill", rotation: isSettingsExpanded ? 90 : 0, active: isSettingsExpanded, helpText: lang.localized(isSettingsExpanded ? "theme.collapse" : "theme.expand")) {
+            withAnimation(panelSpring) { isSettingsExpanded.toggle() }
+        }
+    }
 
-    private var titleBar: some View {
-        VStack(spacing: 0) {
+    // MARK: - Breathable 2-Row Settings Panel
+
+    private var settingsPanel: some View {
+        VStack(spacing: 10) {
+            // Row 1: Full-width mode selector (no cramped side-by-side squeeze)
+            HStack(spacing: 4) {
+                modeChip(lang.localized("settings.qualityFirst"), active: appState.settings.qualityFirst) { appState.settings.qualityFirst = true }
+                modeChip(lang.localized("settings.sizeLimit"), active: !appState.settings.qualityFirst) { appState.settings.qualityFirst = false }
+            }
+            .padding(3).background(ThemeColors.backgroundInput).cornerRadius(8)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(ThemeColors.borderSubtle, lineWidth: 1))
+
+            // Row 2: Parameter controls + quick presets
+            if appState.settings.qualityFirst {
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        Slider(value: Binding(get: { Double(appState.settings.maxDPI) }, set: { appState.settings.maxDPI = Int($0.rounded()) }),
+                               in: Double(ConversionSettings.minAllowedDPI)...Double(ConversionSettings.maxAllowedDPI), step: 10)
+                            .controlSize(.small).tint(ThemeColors.pickerAccent)
+                        CompactNumericField(value: $appState.settings.maxDPI, format: { "\($0)" }, parse: { Int($0).map(ConversionSettings.clampDPI) }).frame(width: 52, height: 24)
+                        Text(lang.localized("settings.dpi")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
+                    }
+                    HStack(spacing: 6) {
+                        ForEach([150, 300, 600, 1200], id: \.self) { dpi in
+                            presetChip("\(dpi)", active: appState.settings.maxDPI == dpi) { appState.settings.maxDPI = dpi }
+                        }
+                    }
+                }
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(lang.localized("settings.maxSize")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textSecondary)
+                        Spacer()
+                        CompactNumericField(value: $appState.settings.maxSizeMB, format: ConversionSettings.formatSizeMB, parse: { Double($0).flatMap { $0.isFinite ? ConversionSettings.clampSizeMB($0) : nil } }).frame(width: 64, height: 24)
+                        Text(lang.localized("settings.mb")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
+                    }
+                    HStack(spacing: 6) {
+                        ForEach([2.0, 5.0, 10.0], id: \.self) { mb in
+                            presetChip("\(ConversionSettings.formatSizeMB(mb)) MB", active: abs(appState.settings.maxSizeMB - mb) < 0.001) { appState.settings.maxSizeMB = mb }
+                        }
+                    }
+                }
+            }
+
+            // Row 3: Optional page range filter + transparent background toggle
             HStack(spacing: 8) {
-                MacControlButtons()
-
-                Text("PDF → PNG")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(ThemeColors.textPrimary)
-
-                Spacer()
-
-                LanguageToggleButton()
-                ThemeToggleButton()
-                SettingsToggleButton(isExpanded: $isSettingsExpanded)
-            }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 10)
-
-            // 分隔线
-            Rectangle()
-                .fill(ThemeColors.borderNormal)
-                .frame(height: 0.5)
-        }
-    }
-
-    // MARK: - Settings Bar
-
-    // ✅ 临时输入状态（避免 didSet 干扰）
-    @State private var sizeInputText: String = ""
-
-    private var settingsBar: some View {
-        VStack(spacing: 0) {
-            // 可折叠的设置内容
-            if isSettingsExpanded {
-                // 设置标题
-                HStack {
-                    Text(LanguageManager.shared.localized("settings.title"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(ThemeColors.textMuted)
-                    Spacer()
-                }
-                .padding(.horizontal, 15)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
-
-                HStack(spacing: 12) {
-                    // 模式切换
-                    HStack(spacing: 0) {
-                        Button(action: { appState.settings.qualityFirst = true }) {
-                            Text(LanguageManager.shared.localized("settings.qualityFirst"))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(appState.settings.qualityFirst ? ThemeColors.pickerAccent : ThemeColors.textMuted)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-
-                        // 竖线分隔符
-                        Rectangle()
-                            .fill(ThemeColors.borderNormal)
-                            .frame(width: 1, height: 16)
-
-                        Button(action: { appState.settings.qualityFirst = false }) {
-                            Text(LanguageManager.shared.localized("settings.sizeLimit"))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(appState.settings.qualityFirst ? ThemeColors.textMuted : ThemeColors.pickerAccent)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
+                HStack(spacing: 5) {
+                    Text(lang.localized("settings.pages"))
+                        .font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textSecondary)
+                    TextField(lang.localized("settings.pagesPlaceholder"), text: $appState.settings.pageRange)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(ThemeColors.textPrimary)
+                    if !appState.settings.pageRange.isEmpty {
+                        Button { appState.settings.pageRange = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundColor(ThemeColors.textMuted)
+                        }.buttonStyle(.plain)
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .background(ThemeColors.backgroundSecondary)
+                }
+                .padding(.horizontal, 8).frame(height: 24)
+                .background(ThemeColors.backgroundInput).cornerRadius(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(
+                    PageRangeParser.isValidSyntax(appState.settings.pageRange) ? ThemeColors.borderNormal : ThemeColors.error,
+                    lineWidth: 1
+                ))
+
+                Button { appState.settings.transparentBackground.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkerboard.rectangle").font(.system(size: 11))
+                        Text(lang.localized("settings.transparent")).font(.system(size: 11, weight: appState.settings.transparentBackground ? .semibold : .medium))
+                    }
+                    .foregroundColor(appState.settings.transparentBackground ? ThemeColors.onAccent : ThemeColors.textSecondary)
+                    .padding(.horizontal, 8).frame(height: 24)
+                    .background(appState.settings.transparentBackground ? ThemeColors.accent : ThemeColors.backgroundSecondary)
                     .cornerRadius(6)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(ThemeColors.borderNormal, lineWidth: 1)
-                    )
-
-                    Spacer()
-
-                    if appState.settings.qualityFirst {
-                        // 质量优先模式 - 显示 DPI 设置
-                        ThemedNSSlider(
-                            value: Binding(
-                                get: { Double(appState.settings.maxDPI) },
-                                set: { appState.settings.maxDPI = Int($0) }
-                            ),
-                            range: 150...2400,  // ✅ 修复：与 SettingsView 保持一致，支持到 2400
-                            increment: 10  // 每次移动 10 DPI
-                        )
-                        .frame(width: 80, height: 16)
-
-                        HStack(spacing: 4) {
-                            ThemedNumberField(value: $appState.settings.maxDPI, width: 42)
-                                .frame(width: 42, height: 22)
-
-                            Text("DPI")
-                                .font(.system(size: 10))
-                                .foregroundColor(ThemeColors.textMuted)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    } else {
-                        VStack(alignment: .trailing, spacing: 6) {
-                            // 大小限制模式 - 文件大小输入框
-                            HStack(spacing: 4) {
-                                Text(LanguageManager.shared.localized("settings.maxSize"))
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(ThemeColors.textSecondary)
-
-                                ThemedDoubleField(value: $appState.settings.maxSizeMB, width: 60)
-                                    .frame(width: 60, height: 24)
-
-                                Text("MB")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(ThemeColors.textMuted)
-                            }
-                            
-                            // 新增：模式选择
-                            Picker("Calculation Mode", selection: $appState.settings.sizeCalculationMode) {
-                                Text(LanguageManager.shared.localized("settings.size.safe")).tag(ConversionSettings.SizeCalculationMode.safe)
-                                Text(LanguageManager.shared.localized("settings.size.aggressive")).tag(ConversionSettings.SizeCalculationMode.aggressive)
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(width: 150)
-
-                            // 新增：警告信息
-                            if appState.settings.sizeCalculationMode == .aggressive {
-                                Text(LanguageManager.shared.localized("settings.size.warning"))
-                                    .font(.system(size: 9))
-                                    .foregroundColor(ThemeColors.textMuted)
-                            } else {
-                                // Add an empty text to maintain layout consistency
-                                Text("").font(.system(size: 9))
-                            }
-                        }
-                    }
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(appState.settings.transparentBackground ? ThemeColors.accent : ThemeColors.borderSubtle, lineWidth: 1))
                 }
-                .padding(.horizontal, 15)
-                .padding(.bottom, 10)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .buttonStyle(PressScaleButtonStyle())
+                .help(lang.localized("settings.transparentHint"))
             }
         }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(ThemeColors.backgroundSecondary.opacity(0.45))
+        .overlay(Rectangle().fill(ThemeColors.borderSubtle).frame(height: 1), alignment: .bottom)
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    /// 设置摘要文本
-    private var settingsSummary: String {
-        if appState.settings.qualityFirst {
-            return "\(appState.settings.maxDPI) DPI"
-        } else {
-            return "\(Int(appState.settings.maxSizeMB)) MB"
+    private func modeChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11, weight: active ? .semibold : .medium))
+                .foregroundColor(active ? ThemeColors.pickerAccent : ThemeColors.textMuted)
+                .frame(maxWidth: .infinity).padding(.vertical, 5)
+                .background(active ? ThemeColors.backgroundSecondary : .clear).cornerRadius(6)
+        }.buttonStyle(PressScaleButtonStyle())
+    }
+
+    private func presetChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
+                .foregroundColor(active ? ThemeColors.onAccent : ThemeColors.textSecondary)
+                .frame(maxWidth: .infinity).padding(.vertical, 4)
+                .background(active ? ThemeColors.accent : ThemeColors.backgroundSecondary).cornerRadius(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? ThemeColors.accent : ThemeColors.borderSubtle, lineWidth: 1))
+        }.buttonStyle(PressScaleButtonStyle())
+    }
+
+    // MARK: - File List & Output Bar
+
+    private var modeExtrasSuffix: String {
+        var parts: [String] = []
+        let pr = appState.settings.pageRange.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pr.isEmpty { parts.append("p.\(pr)") }
+        if appState.settings.transparentBackground { parts.append("α") }
+        return parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
+    }
+
+    private var currentModeSummary: String {
+        let base = appState.settings.qualityFirst
+            ? "\(lang.localized("settings.qualityFirst")) · \(appState.settings.maxDPI) \(lang.localized("settings.dpi"))"
+            : "\(lang.localized("settings.sizeLimit")) · \(appState.settings.formattedMaxSizeMB) \(lang.localized("settings.mb"))"
+        return base + modeExtrasSuffix
+    }
+
+    private var headerRightSummary: String {
+        if appState.isConverting {
+            return lang.format("status.batchProgress", appState.completedTaskCount, appState.tasks.count)
         }
-    }
-
-    /// 是否有失败的任务
-    private var hasFailedTasks: Bool {
-        appState.tasks.contains { task in
-            if case .failed = task.status { return true }
-            return false
-        }
-    }
-
-    /// 是否有已完成的任务（不在转换中）
-    private var hasCompletedTasks: Bool {
-        !appState.isConverting && appState.tasks.contains { task in
-            if case .completed = task.status { return true }
-            return false
-        }
-    }
-
-    /// 是否可以开始转换
-    private var canStartConversion: Bool {
-        !appState.pendingFiles.isEmpty || hasFailedTasks || hasCompletedTasks
-    }
-
-    /// 转换按钮标题
-    private var convertButtonTitle: String {
-        if !appState.pendingFiles.isEmpty {
-            return String(localized: "button.startConvert", bundle: LanguageManager.shared.bundle)
-        } else if hasFailedTasks || hasCompletedTasks {
-            return String(localized: "button.restart", bundle: LanguageManager.shared.bundle)
-        }
-        return String(localized: "button.startConvert", bundle: LanguageManager.shared.bundle)
-    }
-
-
-
-    /// 文件列表摘要（文件数量 + 当前设置）
-    private var fileListSummary: String {
         let count = appState.pendingFiles.count + appState.tasks.count
-        let setting = appState.settings.qualityFirst
-            ? "\(appState.settings.maxDPI) DPI"
-            : "\(Int(appState.settings.maxSizeMB)) MB"
-        return String(localized: "fileList.summary", defaultValue: "\(count) files · \(setting)")
-            .replacingOccurrences(of: "%d", with: "\(count)")
-            .replacingOccurrences(of: "%@", with: setting)
+        let mode = (appState.settings.qualityFirst
+            ? "\(appState.settings.maxDPI) \(lang.localized("settings.dpi"))"
+            : "\(appState.settings.formattedMaxSizeMB) \(lang.localized("settings.mb"))") + modeExtrasSuffix
+        return lang.format("fileList.summary", count, mode)
     }
-
-    // MARK: - File List
 
     private var fileListView: some View {
         VStack(spacing: 0) {
-            // 文件列表标题
             HStack {
-                Text(LanguageManager.shared.localized("fileList.title"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(ThemeColors.textMuted)
+                Text(lang.localized("fileList.title")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
                 Spacer()
-                Text(fileListSummary)
-                    .font(.system(size: 10))
-                    .foregroundColor(ThemeColors.textMuted)
+                Text(headerRightSummary).font(.system(size: 11).monospacedDigit()).foregroundColor(ThemeColors.textMuted)
             }
-            .padding(.horizontal, 15)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
 
             ScrollView {
-                LazyVStack(spacing: 4) {
-                    // 待转换文件
-                    ForEach(appState.pendingFiles, id: \.self) { url in
-                        FileItemView(
-                            url: url,
-                            status: nil,
-                            onRemove: { appState.removeFile(url) }
-                        )
+                LazyVStack(spacing: 6) {
+                    ForEach(appState.pendingFiles) { f in
+                        FileItemView(url: f.url, fileSizeFormatted: f.fileSizeFormatted, status: nil, onRemove: { appState.removeFile(f.url) }, onReveal: nil, onCopy: nil, onRetry: nil)
                     }
-
-                    // 转换任务
-                    ForEach(appState.tasks) { task in
+                    ForEach(appState.tasks) { t in
+                        let locked = appState.passwordRequiredTaskIDs.contains(t.id)
                         FileItemView(
-                            url: task.sourceURL,
-                            status: task.status,
-                            onRemove: nil
+                            url: t.sourceURL,
+                            fileSizeFormatted: t.fileSizeFormatted,
+                            status: t.status,
+                            onRemove: nil,
+                            onReveal: { appState.revealInFinder($0) },
+                            onCopy: { appState.copyImageToClipboard($0) },
+                            onRetry: { locked ? appState.promptPassword(for: t.id) : appState.retryTask(t.id) },
+                            needsPassword: locked
                         )
                     }
                 }
-                .padding(.horizontal, 15)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 16).padding(.bottom, 12)
             }
         }
         .background(ThemeColors.backgroundPrimary)
-        .onDrop(of: [UTType.pdf, UTType.fileURL], isTargeted: $isDragging) { providers in
-            handleDrop(providers: providers)
-            return true
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(ThemeColors.accent, style: StrokeStyle(lineWidth: isListDropTargeted ? 2 : 0, dash: [6, 4]))
+                .padding(6)
+        )
+        .onDrop(of: PDFDropHelper.acceptedTypes, isTargeted: $isListDropTargeted) {
+            PDFDropHelper.handleDrop(providers: $0, onURLs: appState.addFiles)
         }
+    }
+
+    private var outputDestinationBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Button { appState.settings.outputDirectory = nil } label: {
+                    if appState.settings.outputDirectory == nil { Label(lang.localized("output.sameAsSource"), systemImage: "checkmark") }
+                    else { Text(lang.localized("output.sameAsSource")) }
+                }
+                Button(lang.localized("output.chooseFolder"), action: appState.chooseOutputDirectory)
+                if let dir = appState.settings.outputDirectory {
+                    Divider()
+                    Button(lang.localized("action.revealInFinder")) { appState.revealInFinder([dir]) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder").font(.system(size: 11)).foregroundColor(ThemeColors.pickerAccent)
+                    Text("\(lang.localized("output.label")): \(appState.outputDirectoryLabel)")
+                        .font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textSecondary).lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .medium)).foregroundColor(ThemeColors.textMuted)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(ThemeColors.backgroundSecondary).cornerRadius(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(ThemeColors.borderSubtle, lineWidth: 1))
+            }
+            .menuStyle(.borderlessButton).disabled(appState.isConverting)
+        }
+        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
+        .overlay(Rectangle().fill(ThemeColors.borderSubtle).frame(height: 1), alignment: .top)
     }
 
     // MARK: - Bottom Bar
 
     private var bottomBar: some View {
         HStack(spacing: 8) {
-            // 添加按钮
-            Button(action: { appState.showFilePicker = true }) {
-                Text(LanguageManager.shared.localized("button.add"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(ThemeColors.textSecondary)
-                    .frame(width: 56, height: 28)
-                    .background(Color.clear)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(ThemeColors.borderNormal, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(appState.isConverting)
-
-            // 清空按钮
-            Button(action: { appState.clearFiles() }) {
-                Text(LanguageManager.shared.localized("button.clear"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(ThemeColors.textSecondary)
-                    .frame(width: 56, height: 28)
-                    .background(Color.clear)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(ThemeColors.borderNormal, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(appState.isConverting)
-
+            barButton(lang.localized("button.add"), disabled: appState.isConverting) { appState.showFilePicker = true }
+            barButton(lang.localized("button.clear"), disabled: appState.isConverting, action: appState.clearFiles)
             Spacer()
-
+            if !appState.isConverting && !appState.completedOutputURLs.isEmpty {
+                barButton(lang.localized("output.openFolder"), disabled: false) { appState.revealInFinder(appState.completedOutputURLs) }
+            }
             if appState.isConverting {
-                // 取消按钮
-                Button(action: { appState.cancelConversion() }) {
-                    Text(LanguageManager.shared.localized("button.cancel"))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(ThemeColors.textSecondary)
-                        .frame(width: 56, height: 28)
-                        .background(ThemeColors.backgroundSecondary)
-                        .cornerRadius(6)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(ThemeColors.borderNormal, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
+                barButton(lang.localized("button.cancel"), filled: true, disabled: false, action: appState.cancelConversion)
             } else {
-                // 转换按钮 - 黄色
-                Button(action: {
-                    if !appState.pendingFiles.isEmpty {
-                        // 直接开始转换
-                        appState.selectOutputAndConvert()
-                    } else if hasFailedTasks || hasCompletedTasks {
-                        // 重新开始所有任务
-                        appState.restartConversion()
-                    }
-                }) {
-                    Text(convertButtonTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.black)
-                        .frame(width: 72, height: 28)
-                        .background(canStartConversion ? ThemeColors.accent : ThemeColors.accent.opacity(0.5))
-                        .cornerRadius(6)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canStartConversion)
+                primaryActionButton
             }
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 10)
-        .overlay(
-            Rectangle()
-                .fill(ThemeColors.borderNormal)
-                .frame(height: 1),
-            alignment: .top
-        )
+        .padding(.horizontal, 16).padding(.vertical, 10)
     }
 
-    // MARK: - Methods
+    private var primaryActionButton: some View {
+        let titleKey: String = if !appState.pendingFiles.isEmpty { "button.startConvert" }
+            else if appState.hasFailedOrCancelledTasks { "action.retryFailed" }
+            else if appState.hasRestartableTasks { "button.restart" }
+            else { "button.startConvert" }
 
-    private func handleDrop(providers: [NSItemProvider]) {
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.pdf.identifier, options: nil) { item, _ in
-                    if let url = item as? URL {
-                        DispatchQueue.main.async {
-                            appState.addFiles([url])
-                        }
-                    }
-                }
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    if let data = item as? Data,
-                       let url = URL(dataRepresentation: data, relativeTo: nil),
-                       url.pathExtension.lowercased() == "pdf" {
-                        DispatchQueue.main.async {
-                            appState.addFiles([url])
-                        }
-                    }
-                }
-            }
+        return Button {
+            if !appState.pendingFiles.isEmpty { appState.startDirectConversion() }
+            else if appState.hasFailedOrCancelledTasks { appState.retryFailedTasks() }
+            else if appState.hasRestartableTasks { appState.restartConversion() }
+        } label: {
+            Text(lang.localized(titleKey))
+                .font(.system(size: 12, weight: .semibold)).foregroundColor(ThemeColors.onAccent)
+                .padding(.horizontal, 14).frame(height: 30)
+                .background(appState.canStartConversion ? ThemeColors.accent : ThemeColors.accent.opacity(0.45))
+                .cornerRadius(7)
         }
-    }
-}
-
-// MARK: - Native NSTextField Wrapper
-
-struct ThemedNumberField: NSViewRepresentable {
-    @Binding var value: Int
-    let width: CGFloat
-
-    func makeNSView(context: Context) -> NSTextField {
-        let textField = NSTextField()
-        textField.delegate = context.coordinator
-        textField.alignment = .center
-        textField.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-
-        // ✅ 基本输入设置
-        textField.isEditable = true
-        textField.isSelectable = true
-        textField.isEnabled = true
-        textField.allowsEditingTextAttributes = false
-        textField.importsGraphics = false
-
-        // 边框和背景
-        textField.isBordered = false
-        textField.drawsBackground = true
-        textField.backgroundColor = NSColor(ThemeColors.backgroundInput)
-        textField.textColor = NSColor(ThemeColors.textPrimary)
-        textField.focusRingType = .none
-
-        // Layer 设置（确保不阻挡交互）
-        textField.wantsLayer = true
-        textField.layer?.cornerRadius = 6
-        textField.layer?.borderWidth = 1
-        textField.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-        textField.layer?.masksToBounds = true
-
-        textField.stringValue = "\(value)"
-        return textField
+        .buttonStyle(PressScaleButtonStyle()).disabled(!appState.canStartConversion)
     }
 
-    func updateNSView(_ nsView: NSTextField, context: Context) {
-        if !context.coordinator.isEditing {
-            nsView.stringValue = "\(value)"
+    private func barButton(_ title: String, filled: Bool = false, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundColor(ThemeColors.textSecondary)
+                .padding(.horizontal, 10).frame(height: 30)
+                .background(filled ? ThemeColors.backgroundSecondary : .clear).cornerRadius(7)
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(ThemeColors.borderNormal, lineWidth: 1))
         }
-        // 更新主题相关颜色
-        nsView.backgroundColor = NSColor(ThemeColors.backgroundInput)
-        nsView.textColor = NSColor(ThemeColors.textPrimary)
-        nsView.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
+        .buttonStyle(PressScaleButtonStyle()).disabled(disabled).opacity(disabled ? 0.5 : 1)
     }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: ThemedNumberField
-        var isEditing = false
-
-        init(_ parent: ThemedNumberField) {
-            self.parent = parent
-        }
-
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            isEditing = true
-            if let textField = obj.object as? NSTextField {
-                textField.layer?.borderColor = NSColor(ThemeColors.accent).cgColor
-                textField.layer?.borderWidth = 1.5
-            }
-        }
-
-        func controlTextDidEndEditing(_ obj: Notification) {
-            isEditing = false
-            if let textField = obj.object as? NSTextField {
-                textField.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-                textField.layer?.borderWidth = 1
-                if let intValue = Int(textField.stringValue) {
-                    parent.value = intValue
-                }
-            }
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                if let intValue = Int(control.stringValue) {
-                    parent.value = intValue
-                }
-                control.window?.makeFirstResponder(nil)
-                return true
-            }
-            return false
-        }
-    }
-}
-
-
-
-// MARK: - MaxSizeInputField (专用大小输入框)
-
-struct MaxSizeInputField: NSViewRepresentable {
-    @Binding var value: Double
-    @ObservedObject private var themeManager = ThemeManager.shared
-
-    func makeNSView(context: Context) -> NSTextField {
-        let textField = NSTextField()
-
-        // 基本配置
-        textField.alignment = .center
-        textField.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        textField.delegate = context.coordinator
-
-        // 确保可以获得焦点和编辑
-        textField.isEditable = true
-        textField.isSelectable = true
-        textField.isBordered = false
-        textField.drawsBackground = true
-        textField.focusRingType = .none
-
-        // 移除可能阻止输入的样式
-        textField.bezelStyle = .squareBezel
-        textField.isBezeled = false
-
-        // 主题颜色
-        updateAppearance(textField)
-
-        // 边框样式
-        textField.wantsLayer = true
-        textField.layer?.cornerRadius = 6
-        textField.layer?.borderWidth = 1
-        textField.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-
-        // 初始值
-        textField.stringValue = formatValue(value)
-
-        return textField
-    }
-
-    func updateNSView(_ nsView: NSTextField, context: Context) {
-        // 确保可编辑状态始终保持
-        nsView.isEditable = true
-        nsView.isSelectable = true
-
-        // 仅在非编辑状态下更新显示
-        if !context.coordinator.isEditing {
-            nsView.stringValue = formatValue(value)
-        }
-
-        // 更新主题（仅在非编辑时，避免干扰输入）
-        if !context.coordinator.isEditing {
-            updateAppearance(nsView)
-        }
-
-        if !context.coordinator.isEditing {
-            nsView.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-        }
-    }
-
-    private func updateAppearance(_ textField: NSTextField) {
-        // 根据主题设置外观
-        if themeManager.isDarkMode {
-            textField.appearance = NSAppearance(named: .darkAqua)
-        } else {
-            textField.appearance = NSAppearance(named: .aqua)
-        }
-        textField.backgroundColor = NSColor(ThemeColors.backgroundInput)
-        textField.textColor = NSColor(ThemeColors.textPrimary)
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    private func formatValue(_ value: Double) -> String {
-        let formatted = String(format: "%.2f", value)
-        return formatted.replacingOccurrences(of: "\\.?0+$", with: "", options: .regularExpression)
-    }
-
-    class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: MaxSizeInputField
-        var isEditing = false
-
-        init(_ parent: MaxSizeInputField) {
-            self.parent = parent
-        }
-
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            isEditing = true
-            if let textField = obj.object as? NSTextField {
-                // 聚焦时显示蓝色边框
-                textField.layer?.borderColor = NSColor(ThemeColors.accent).cgColor
-                textField.layer?.borderWidth = 1.5
-            }
-        }
-
-        func controlTextDidEndEditing(_ obj: Notification) {
-            isEditing = false
-            if let textField = obj.object as? NSTextField {
-                // 失焦时恢复普通边框
-                textField.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-                textField.layer?.borderWidth = 1
-
-                // 更新值
-                if let newValue = Double(textField.stringValue) {
-                    parent.value = newValue
-                } else {
-                    // 无效输入，恢复原值
-                    textField.stringValue = parent.formatValue(parent.value)
-                }
-            }
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            // 按 Enter 键提交
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                if let textField = control as? NSTextField,
-                   let newValue = Double(textField.stringValue) {
-                    parent.value = newValue
-                }
-                control.window?.makeFirstResponder(nil)
-                return true
-            }
-            return false
-        }
-    }
-}
-
-// MARK: - ThemedDoubleField (全新实现)
-
-struct ThemedDoubleField: NSViewRepresentable {
-    @Binding var value: Double
-    let width: CGFloat
-
-    func makeNSView(context: Context) -> NSTextField {
-        let textField = NSTextField()
-
-        // 基本配置
-        textField.alignment = .center
-        textField.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        textField.delegate = context.coordinator
-
-        // 使用标准的可编辑文本框样式
-        textField.isBordered = false
-        textField.isEditable = true
-        textField.isSelectable = true
-        textField.drawsBackground = true
-        textField.focusRingType = .none
-
-        // 主题颜色
-        textField.backgroundColor = NSColor(ThemeColors.backgroundInput)
-        textField.textColor = NSColor(ThemeColors.textPrimary)
-
-        // 边框样式
-        textField.wantsLayer = true
-        textField.layer?.cornerRadius = 6
-        textField.layer?.borderWidth = 1
-        textField.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-
-        // 初始值
-        textField.stringValue = formatValue(value)
-
-        return textField
-    }
-
-    func updateNSView(_ nsView: NSTextField, context: Context) {
-        // 仅在非编辑状态下更新显示
-        if !context.coordinator.isEditing {
-            nsView.stringValue = formatValue(value)
-        }
-
-        // 更新主题颜色
-        nsView.backgroundColor = NSColor(ThemeColors.backgroundInput)
-        nsView.textColor = NSColor(ThemeColors.textPrimary)
-        if !context.coordinator.isEditing {
-            nsView.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    private func formatValue(_ value: Double) -> String {
-        // 格式化显示：移除末尾的 .00
-        let formatted = String(format: "%.2f", value)
-        return formatted.replacingOccurrences(of: "\\.?0+$", with: "", options: .regularExpression)
-    }
-
-    class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: ThemedDoubleField
-        var isEditing = false
-
-        init(_ parent: ThemedDoubleField) {
-            self.parent = parent
-        }
-
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            isEditing = true
-            if let textField = obj.object as? NSTextField {
-                // 聚焦时显示蓝色边框
-                textField.layer?.borderColor = NSColor(ThemeColors.accent).cgColor
-                textField.layer?.borderWidth = 1.5
-            }
-        }
-
-        func controlTextDidEndEditing(_ obj: Notification) {
-            isEditing = false
-            if let textField = obj.object as? NSTextField {
-                // 失焦时恢复普通边框
-                textField.layer?.borderColor = NSColor(ThemeColors.borderNormal).cgColor
-                textField.layer?.borderWidth = 1
-
-                // 更新值
-                if let newValue = Double(textField.stringValue) {
-                    parent.value = newValue
-                } else {
-                    // 无效输入，恢复原值
-                    textField.stringValue = parent.formatValue(parent.value)
-                }
-            }
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            // 按 Enter 键提交
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                if let textField = control as? NSTextField,
-                   let newValue = Double(textField.stringValue) {
-                    parent.value = newValue
-                }
-                control.window?.makeFirstResponder(nil)
-                return true
-            }
-            return false
-        }
-    }
-}
-
-// MARK: - Themed NS Slider (Consistent Style)
-
-struct ThemedNSSlider: NSViewRepresentable {
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    var increment: Double = 1.0  // 步进值，默认为 1
-    @ObservedObject private var themeManager = ThemeManager.shared
-
-    func makeNSView(context: Context) -> NSSlider {
-        let slider = NSSlider()
-        slider.minValue = range.lowerBound
-        slider.maxValue = range.upperBound
-        slider.doubleValue = value
-        slider.target = context.coordinator
-        slider.action = #selector(Coordinator.valueChanged(_:))
-        slider.controlSize = .small
-        slider.sliderType = .linear
-        slider.isContinuous = true
-
-        // ✅ 连续模式，允许平滑滑动
-        slider.numberOfTickMarks = 0
-        slider.allowsTickMarkValuesOnly = false
-
-        // 设置外观以适应深色/浅色模式
-        updateSliderAppearance(slider)
-        return slider
-    }
-
-    func updateNSView(_ nsView: NSSlider, context: Context) {
-        // 仅在值明显不同时更新，避免循环更新
-        if abs(nsView.doubleValue - value) > 0.5 {
-            nsView.doubleValue = value
-        }
-        updateSliderAppearance(nsView)
-    }
-
-    private func updateSliderAppearance(_ slider: NSSlider) {
-        // 根据主题设置外观
-        if themeManager.isDarkMode {
-            slider.appearance = NSAppearance(named: .darkAqua)
-        } else {
-            slider.appearance = NSAppearance(named: .aqua)
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    class Coordinator: NSObject {
-        var parent: ThemedNSSlider
-
-        init(_ parent: ThemedNSSlider) {
-            self.parent = parent
-        }
-
-        @objc func valueChanged(_ sender: NSSlider) {
-            // 根据步进值对齐滑块值
-            let rawValue = sender.doubleValue
-            let steppedValue = round(rawValue / parent.increment) * parent.increment
-
-            // 确保在范围内
-            let clampedValue = max(parent.range.lowerBound, min(parent.range.upperBound, steppedValue))
-
-            // 更新绑定值
-            parent.value = clampedValue
-        }
-    }
-}
-
-#Preview {
-    MainView()
-        .environmentObject(AppState())
-        .frame(width: 526, height: 450)
 }

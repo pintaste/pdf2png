@@ -1,113 +1,108 @@
 import SwiftUI
-import Foundation
+import AppKit
 
-/// PDF2PNG 应用入口
+/// Synchronous entry router: separates CLI and GUI before SwiftUI starts, filtering macOS system flags.
 @main
+@MainActor
+enum PDF2PNGEntryPoint {
+    private final class ExitBox: @unchecked Sendable { var code: Int32 = 0 }
+
+    /// Synchronously routes CLI vs GUI before SwiftUI starts, filtering macOS system flags.
+    static func main() {
+        let cliArgs = CLIArgumentParser.filterSystemArguments(CommandLine.arguments)
+        guard !cliArgs.isEmpty else { PDF2PNGApp.main(); return }
+        let sem = DispatchSemaphore(value: 0), box = ExitBox()
+        Task.detached(priority: .userInitiated) { box.code = await CLIHandler.run(arguments: cliArgs); sem.signal() }
+        sem.wait(); Foundation.exit(box.code)
+    }
+}
+
 struct PDF2PNGApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @StateObject private var appState = AppState()
-
-    init() {
-        // 检查是否为 CLI 模式
-        if CommandLine.arguments.count > 1 {
-            Task {
-                await CLIHandler.run()
-                exit(0)
-            }
-        }
-    }
-
+    @StateObject private var appState = AppState(attachToInbox: true)
     var body: some Scene {
-        WindowGroup {
+        Window("PDF2PNG", id: "main") {
             MainView()
                 .environmentObject(appState)
+                .frame(minWidth: 340, minHeight: 460)
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 286, height: 480)
-        .commands {
-            CommandGroup(replacing: .newItem) {}
-            CommandGroup(after: .newItem) {
-                Button(String(localized: "menu.openPDF", bundle: .module)) {
-                    appState.showFilePicker = true
-                }
-                .keyboardShortcut("o", modifiers: .command)
+            .windowStyle(.hiddenTitleBar).defaultSize(width: 360, height: 500)
+            .commands { AppMenuCommands(appState: appState) }
+        Settings { SettingsView().environmentObject(appState) }
+    }
+}
 
-                Button(String(localized: "menu.clearList", bundle: .module)) {
-                    if !appState.isConverting {
-                        appState.clearFiles()
-                        appState.tasks.removeAll()
-                    }
+struct AppMenuCommands: Commands {
+    @ObservedObject var appState: AppState
+    @ObservedObject private var lang = LanguageManager.shared
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {}
+        CommandGroup(replacing: .pasteboard) {
+            Button(lang.localized("menu.cut")) { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }
+                .keyboardShortcut("x", modifiers: .command)
+            Button(lang.localized("action.copyImage")) {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                } else if let url = appState.completedOutputURLs.first {
+                    appState.copyImageToClipboard(url)
                 }
-                .keyboardShortcut("w", modifiers: .command)
-                .disabled(appState.isConverting)
-
-                Divider()
-
-                Button(String(localized: "menu.startConvert", bundle: .module)) {
-                    if !appState.pendingFiles.isEmpty && !appState.isConverting {
-                        appState.selectOutputAndConvert()
-                    }
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(appState.pendingFiles.isEmpty || appState.isConverting)
-
-                Button(String(localized: "menu.cancelConvert", bundle: .module)) {
-                    if appState.isConverting {
-                        appState.cancelConversion()
-                    }
-                }
-                .keyboardShortcut(.escape, modifiers: [])
-                .disabled(!appState.isConverting)
-            }
+            }.keyboardShortcut("c", modifiers: .command)
+            Button(lang.localized("menu.paste")) { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
+                .keyboardShortcut("v", modifiers: .command)
+            Button(lang.localized("menu.selectAll")) { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
+                .keyboardShortcut("a", modifiers: .command)
         }
-
-        Settings {
-            SettingsView()
-                .environmentObject(appState)
+        CommandGroup(after: .newItem) {
+            Button(lang.localized("menu.openPDF")) { appState.showFilePicker = true }.keyboardShortcut("o", modifiers: .command)
+            Button(lang.localized("menu.clearList")) { if !appState.isConverting { appState.clearFiles() } }
+                .keyboardShortcut("w", modifiers: .command).disabled(appState.isConverting)
+            Divider()
+            Button(lang.localized("menu.startConvert")) {
+                if !appState.pendingFiles.isEmpty && !appState.isConverting { appState.startDirectConversion() }
+                else if appState.hasFailedOrCancelledTasks { appState.retryFailedTasks() }
+                else if appState.hasRestartableTasks { appState.restartConversion() }
+            }.keyboardShortcut(.return, modifiers: .command).disabled(!appState.canStartConversion)
+            Button(lang.localized("menu.cancelConvert")) { if appState.isConverting { appState.cancelConversion() } }
+                .keyboardShortcut(.escape, modifiers: []).disabled(!appState.isConverting)
         }
     }
 }
 
-/// 应用代理
-class AppDelegate: NSObject, NSApplicationDelegate {
+/// Buffers cold-launch Dock/Finder "Open With" URLs until AppState attaches, then forwards directly.
+@MainActor
+final class OpenFileInbox {
+    static let shared = OpenFileInbox()
+    private var bufferedURLs: [URL] = []
+    private var handler: (([URL]) -> Void)?
+
+    func enqueue(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if let handler { handler(urls) } else { bufferedURLs.append(contentsOf: urls) }
+    }
+
+    func attach(_ handler: @escaping ([URL]) -> Void) {
+        self.handler = handler
+        guard !bufferedURLs.isEmpty else { return }
+        let drained = bufferedURLs
+        bufferedURLs.removeAll()
+        handler(drained)
+    }
+
+    func reset() { bufferedURLs.removeAll(); handler = nil }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 配置应用
-
-
-        // 配置窗口样式 - 无边框 + 圆角
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            if let window = NSApp.windows.first {
-                window.styleMask = [.borderless, .miniaturizable, .closable]
-                window.isMovableByWindowBackground = true
-                window.backgroundColor = .clear
-                window.isOpaque = false
-                window.hasShadow = true  // 使用系统阴影
-
-                // 设置内容视图圆角遮罩
-                if let contentView = window.contentView {
-                    contentView.wantsLayer = true
-                    contentView.layer?.backgroundColor = .clear
-                    contentView.layer?.cornerRadius = 12
-                    contentView.layer?.masksToBounds = true
-                }
-            }
+        if let url = LocalizationStore.resourceURL(forResource: "AppIcon", withExtension: "icns"),
+           let icon = NSImage(contentsOf: url) {
+            NSApp.applicationIconImage = icon
         }
     }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        return true
-    }
-
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func application(_ application: NSApplication, open urls: [URL]) {
-        // 处理从 Finder 打开的文件
-        NotificationCenter.default.post(
-            name: .openFiles,
-            object: nil,
-            userInfo: ["urls": urls]
-        )
+        MainActor.assumeIsolated {
+            OpenFileInbox.shared.enqueue(urls)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
-}
-
-extension Notification.Name {
-    static let openFiles = Notification.Name("openFiles")
 }

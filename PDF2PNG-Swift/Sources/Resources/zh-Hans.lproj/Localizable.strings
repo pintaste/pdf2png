@@ -1,8 +1,9 @@
 /* Main View */
 "app.title" = "PDF → PNG";
 "app.subtitle" = "高清 PDF 转 PNG 工具";
-"app.dropHint1" = "将 PDF 文件拖放到这里";
+"app.dropHint1" = "将 PDF 文件或文件夹拖放到这里";
 "app.dropHint2" = "或点击黄色区域选择文件";
+"app.dropRelease" = "松手添加 PDF 文件";
 
 /* Title Bar */
 "titleBar.title" = "PDF → PNG";
@@ -14,6 +15,16 @@
 "settings.maxSize" = "最大尺寸";
 "settings.dpi" = "DPI";
 "settings.mb" = "MB";
+"settings.calculationMode" = "大小计算模式";
+"settings.size.safe" = "安全";
+"settings.size.aggressive" = "激进";
+"settings.size.safeHint" = "安全（1 MB = 1,000 KB）";
+"settings.size.aggressiveHint" = "激进（1 MB = 1,024 KB）";
+"settings.size.warning" = "可能被部分网站拒绝";
+"settings.pages" = "页码";
+"settings.pagesPlaceholder" = "全部 (如 1, 3-5)";
+"settings.transparent" = "透明底";
+"settings.transparentHint" = "透明背景（32 位 RGBA PNG）";
 
 /* File List */
 "fileList.title" = "文件列表";
@@ -33,6 +44,9 @@
 "menu.clearList" = "清空列表";
 "menu.startConvert" = "开始转换";
 "menu.cancelConvert" = "取消转换";
+"menu.cut" = "剪切";
+"menu.paste" = "粘贴";
+"menu.selectAll" = "全选";
 
 /* Status */
 "status.pending" = "等待中";
@@ -41,6 +55,27 @@
 "status.failed" = "失败";
 "status.cancelled" = "已取消";
 "status.page" = "第 %d/%d 页";
+"status.batchProgress" = "正在转换 %d/%d";
+
+/* Actions & Feedback */
+"action.revealInFinder" = "在访达中显示";
+"action.copyImage" = "复制 PNG";
+"action.unlock" = "输入密码解锁";
+"action.retry" = "重试";
+"action.retryFailed" = "重试失败";
+"action.remove" = "移除";
+"window.close" = "关闭窗口";
+"window.minimize" = "最小化窗口";
+"toast.skippedNonPDF" = "已忽略 %d 个非 PDF 项目";
+"toast.copiedToClipboard" = "已复制 PNG 到剪贴板";
+"toast.truncatedFolder" = "已添加前 %d 个 PDF（达到单批上限）";
+
+/* Password Prompt */
+"password.title" = "受密码保护的 PDF";
+"password.message" = "输入密码以解锁 %@";
+"password.placeholder" = "文档密码";
+"password.wrongHint" = "密码不正确，请重新输入。";
+"password.unlock" = "解锁";
 
 /* Errors */
 "error.title" = "错误";
@@ -56,6 +91,10 @@
 /* Output Selection */
 "output.selectFolder" = "选择";
 "output.message" = "选择 PNG 文件的保存位置";
+"output.label" = "输出";
+"output.sameAsSource" = "源文件目录";
+"output.chooseFolder" = "选择其他文件夹...";
+"output.openFolder" = "打开目录";
 
 /* Theme */
 "theme.switchToLight" = "切换到浅色模式";
@@ -67,15 +106,12 @@
 "language.switchToEnglish" = "切换到英文";
 "language.switchToChinese" = "切换到中文";
 
-/* Conversion Result */
-"result.pages" = "%d 页";
-"result.dpi" = "%d DPI";
-"result.size" = "%.1f MB";
-"result.time" = "%.1f 秒";
-
 /* Conversion Errors */
 "error.fileNotFound" = "文件不存在: %@";
-"error.invalidPDF" = "无效的 PDF 文件";
+"error.invalidPDF" = "无效或空白的 PDF 文件";
+"error.passwordRequired" = "此 PDF 需要密码解锁";
+"error.wrongPassword" = "PDF 密码错误";
+"error.invalidPageRange" = "页码范围无效: %@";
 "error.renderFailed" = "渲染失败: %@";
 "error.saveFailed" = "保存失败: %@";
 "error.conversionCancelled" = "转换已取消";
@@ -83,30 +119,9 @@
 "error.cannotCreateContext" = "无法创建图形上下文";
 "error.cannotGenerateImage" = "无法生成图像";
 "error.cannotGeneratePNG" = "无法生成 PNG 数据";
-
-/* App Errors */
-"appError.fileNotFound" = "文件不存在: %@";
-"appError.invalidFileType" = "不支持的文件类型: %@";
-"appError.fileReadError" = "读取文件失败: %@";
-"appError.fileWriteError" = "写入文件失败: %@";
-"appError.pdfRenderFailed" = "PDF 渲染失败: %@";
-"appError.pdfPageNotFound" = "找不到第 %d 页";
-"appError.conversionFailed" = "转换失败: %@";
-"appError.noWritePermission" = "没有写入权限: %@";
-"appError.invalidSettings" = "设置无效: %@";
-
-/* App Error Short */
-"appError.short.fileNotFound" = "文件不存在";
-"appError.short.invalidFileType" = "不支持的类型";
-"appError.short.fileReadError" = "读取失败";
-"appError.short.fileWriteError" = "写入失败";
-"appError.short.invalidPDF" = "无效的 PDF";
-"appError.short.pdfRenderFailed" = "渲染失败";
-"appError.short.pdfPageNotFound" = "页面不存在";
-"appError.short.conversionCancelled" = "已取消";
-"appError.short.conversionFailed" = "转换失败";
-"appError.short.noWritePermission" = "权限不足";
-"appError.short.invalidSettings" = "设置无效";
+"error.sizeLimitExceeded" = "无法将文件压缩到 %.2f MB 以内（当前 %.2f MB，DPI: %d）。请提高大小限制或降低 DPI 范围。";
+"error.minDPIConflict" = "最小 DPI (%d) 生成的文件为 %.2f MB，超出 %.2f MB 限制。%@";
+"error.minDPIConflictSuggestion" = "请将文件大小限制提高到至少 %d MB，或降低最小 DPI。";
 
 /* File */
 "file.folder" = "文件夹";
@@ -139,8 +154,3 @@
 "preset.size.medium" = "中 (5 MB)";
 "preset.size.large" = "大 (10 MB)";
 "preset.size.unlimited" = "无限制";
-
-/* Size Calculation Mode */
-"settings.size.safe" = "安全";
-"settings.size.aggressive" = "激进";
-"settings.size.warning" = "可能被部分网站拒绝";

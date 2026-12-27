@@ -1,8 +1,9 @@
 /* Main View */
 "app.title" = "PDF → PNG";
 "app.subtitle" = "HD PDF to PNG Converter";
-"app.dropHint1" = "Drop PDF files here";
+"app.dropHint1" = "Drop PDF files or folders here";
 "app.dropHint2" = "or click the yellow area to select";
+"app.dropRelease" = "Release to add PDFs";
 
 /* Title Bar */
 "titleBar.title" = "PDF → PNG";
@@ -14,6 +15,16 @@
 "settings.maxSize" = "Max Size";
 "settings.dpi" = "DPI";
 "settings.mb" = "MB";
+"settings.calculationMode" = "Size Calculation Mode";
+"settings.size.safe" = "Safe";
+"settings.size.aggressive" = "Aggressive";
+"settings.size.safeHint" = "Safe (1 MB = 1,000 KB)";
+"settings.size.aggressiveHint" = "Aggressive (1 MB = 1,024 KB)";
+"settings.size.warning" = "May be rejected by some websites";
+"settings.pages" = "Pages";
+"settings.pagesPlaceholder" = "All (e.g. 1, 3-5)";
+"settings.transparent" = "Transparent";
+"settings.transparentHint" = "Transparent background (32-bit RGBA PNG)";
 
 /* File List */
 "fileList.title" = "File List";
@@ -33,6 +44,9 @@
 "menu.clearList" = "Clear List";
 "menu.startConvert" = "Start Convert";
 "menu.cancelConvert" = "Cancel Convert";
+"menu.cut" = "Cut";
+"menu.paste" = "Paste";
+"menu.selectAll" = "Select All";
 
 /* Status */
 "status.pending" = "Pending";
@@ -41,6 +55,27 @@
 "status.failed" = "Failed";
 "status.cancelled" = "Cancelled";
 "status.page" = "Page %d/%d";
+"status.batchProgress" = "Converting %d/%d";
+
+/* Actions & Feedback */
+"action.revealInFinder" = "Reveal in Finder";
+"action.copyImage" = "Copy PNG";
+"action.unlock" = "Unlock PDF";
+"action.retry" = "Retry";
+"action.retryFailed" = "Retry Failed";
+"action.remove" = "Remove";
+"window.close" = "Close Window";
+"window.minimize" = "Minimize Window";
+"toast.skippedNonPDF" = "Skipped %d non-PDF item(s)";
+"toast.copiedToClipboard" = "Copied PNG to clipboard";
+"toast.truncatedFolder" = "Added first %d PDFs (batch limit reached)";
+
+/* Password Prompt */
+"password.title" = "Password Protected PDF";
+"password.message" = "Enter password to unlock %@";
+"password.placeholder" = "Document password";
+"password.wrongHint" = "Incorrect password. Please try again.";
+"password.unlock" = "Unlock";
 
 /* Errors */
 "error.title" = "Error";
@@ -56,6 +91,10 @@
 /* Output Selection */
 "output.selectFolder" = "Select";
 "output.message" = "Choose where to save PNG files";
+"output.label" = "Output";
+"output.sameAsSource" = "Same as source";
+"output.chooseFolder" = "Choose folder...";
+"output.openFolder" = "Open Output";
 
 /* Theme */
 "theme.switchToLight" = "Switch to Light Mode";
@@ -67,15 +106,12 @@
 "language.switchToEnglish" = "Switch to English";
 "language.switchToChinese" = "Switch to Chinese";
 
-/* Conversion Result */
-"result.pages" = "%d pages";
-"result.dpi" = "%d DPI";
-"result.size" = "%.1f MB";
-"result.time" = "%.1fs";
-
 /* Conversion Errors */
 "error.fileNotFound" = "File not found: %@";
-"error.invalidPDF" = "Invalid PDF file";
+"error.invalidPDF" = "Invalid or empty PDF file";
+"error.passwordRequired" = "Password required to unlock this PDF";
+"error.wrongPassword" = "Incorrect PDF password";
+"error.invalidPageRange" = "Invalid page range: %@";
 "error.renderFailed" = "Render failed: %@";
 "error.saveFailed" = "Save failed: %@";
 "error.conversionCancelled" = "Conversion cancelled";
@@ -83,30 +119,9 @@
 "error.cannotCreateContext" = "Cannot create graphics context";
 "error.cannotGenerateImage" = "Cannot generate image";
 "error.cannotGeneratePNG" = "Cannot generate PNG data";
-
-/* App Errors */
-"appError.fileNotFound" = "File not found: %@";
-"appError.invalidFileType" = "Unsupported file type: %@";
-"appError.fileReadError" = "Failed to read file: %@";
-"appError.fileWriteError" = "Failed to write file: %@";
-"appError.pdfRenderFailed" = "PDF render failed: %@";
-"appError.pdfPageNotFound" = "Page %d not found";
-"appError.conversionFailed" = "Conversion failed: %@";
-"appError.noWritePermission" = "No write permission: %@";
-"appError.invalidSettings" = "Invalid settings: %@";
-
-/* App Error Short */
-"appError.short.fileNotFound" = "File not found";
-"appError.short.invalidFileType" = "Unsupported type";
-"appError.short.fileReadError" = "Read failed";
-"appError.short.fileWriteError" = "Write failed";
-"appError.short.invalidPDF" = "Invalid PDF";
-"appError.short.pdfRenderFailed" = "Render failed";
-"appError.short.pdfPageNotFound" = "Page not found";
-"appError.short.conversionCancelled" = "Cancelled";
-"appError.short.conversionFailed" = "Conversion failed";
-"appError.short.noWritePermission" = "Permission denied";
-"appError.short.invalidSettings" = "Invalid settings";
+"error.sizeLimitExceeded" = "Cannot compress below %.2f MB (current: %.2f MB at %d DPI). Increase the size limit or lower the DPI range.";
+"error.minDPIConflict" = "Min DPI (%d) produces %.2f MB, exceeding the %.2f MB limit. %@";
+"error.minDPIConflictSuggestion" = "Increase the size limit to at least %d MB or lower Min DPI.";
 
 /* File */
 "file.folder" = "folder";
@@ -139,8 +154,3 @@
 "preset.size.medium" = "Medium (5 MB)";
 "preset.size.large" = "Large (10 MB)";
 "preset.size.unlimited" = "Unlimited";
-
-/* Size Calculation Mode */
-"settings.size.safe" = "Safe";
-"settings.size.aggressive" = "Aggressive";
-"settings.size.warning" = "May be rejected by some websites";
