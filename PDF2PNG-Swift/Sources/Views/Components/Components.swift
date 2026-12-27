@@ -93,22 +93,32 @@ struct PressScaleButtonStyle: ButtonStyle {
     }
 }
 
-/// Native SwiftUI compact numeric input with tabular digits, focus ring, clamping, and rollback.
+/// Native SwiftUI compact numeric input with tabular digits, optional inline unit, focus ring, clamping, and rollback.
 struct CompactNumericField<Value: Equatable>: View {
     @Binding var value: Value
+    var unit: String? = nil
     let format: (Value) -> String; let parse: (String) -> Value?
+    @ObservedObject private var theme = ThemeManager.shared
     @State private var text = ""; @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("", text: $text).textFieldStyle(.plain).multilineTextAlignment(.center)
-            .font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundColor(ThemeColors.textPrimary)
-            .padding(.horizontal, 6).frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ThemeColors.backgroundInput).cornerRadius(6)
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(focused ? ThemeColors.accent : ThemeColors.borderNormal, lineWidth: focused ? 1.5 : 1))
-            .focused($focused).onAppear { text = format(value) }
-            .onChange(of: value) { if !focused { text = format($0) } }
-            .onChange(of: focused) { if !$0 { commit() } }
-            .onSubmit { commit(); focused = false }
+        let _ = theme.isDarkMode
+        HStack(spacing: 4) {
+            TextField("", text: $text).textFieldStyle(.plain)
+                .multilineTextAlignment(unit == nil ? .center : .trailing)
+                .font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundColor(ThemeColors.textPrimary)
+                .focused($focused)
+                .onSubmit { commit(); focused = false }
+            if let unit {
+                Text(unit).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
+            }
+        }
+        .padding(.horizontal, 8).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ThemeColors.controlElevated).cornerRadius(8)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? ThemeColors.accent : ThemeColors.borderNormal, lineWidth: focused ? 1.5 : 1))
+        .onAppear { text = format(value) }
+        .onChange(of: value) { if !focused { text = format($0) } }
+        .onChange(of: focused) { if !$0 { commit() } }
     }
 
     private func commit() {
@@ -159,9 +169,11 @@ struct IconToggleButton: View {
     var active: Bool = false
     let helpText: String
     let action: () -> Void
+    @ObservedObject private var theme = ThemeManager.shared
     @State private var isHovering = false
 
     var body: some View {
+        let _ = theme.isDarkMode
         Button(action: action) {
             Image(systemName: systemName).font(.system(size: fontSize, weight: .medium))
                 .foregroundColor((isHovering || active) ? ThemeColors.pickerAccent : ThemeColors.textSecondary)
@@ -186,6 +198,7 @@ struct FileItemView: View {
     let onRetry: (() -> Void)?
     var needsPassword: Bool = false
 
+    @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var lang = LanguageManager.shared
     @State private var isHovering = false
     @State private var isErrorExpanded = false
@@ -206,7 +219,7 @@ struct FileItemView: View {
     }
 
     var body: some View {
-        let _ = lang.currentLanguage
+        let _ = (theme.isDarkMode, lang.currentLanguage)
         let row = HStack(spacing: 10) {
             Image(systemName: completedURLs != nil ? "photo.fill" : "doc.fill")
                 .font(.system(size: 18)).foregroundColor(iconColor).frame(width: 22)
@@ -315,12 +328,13 @@ struct PasswordPromptSheet: View {
     let onUnlock: (String) -> Void
     let onCancel: () -> Void
 
+    @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var lang = LanguageManager.shared
     @State private var password = ""
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let _ = lang.currentLanguage
+        let _ = (theme.isDarkMode, lang.currentLanguage)
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "lock.fill")

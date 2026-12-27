@@ -43,8 +43,12 @@ enum ThemeColors {
     static var backgroundSecondary: Color { pick("#3d322e", "#ebe4dc") }
     static var surfaceHover: Color { pick("#473b36", "#e2d9ce") }
     static var backgroundInput: Color { pick("#251e1b", "#ffffff") }
-    static var borderNormal: Color { pick("#574b46", "#cfc5b9") }
-    static var borderSubtle: Color { pick("#483d38", "#ddd4c9") }
+    static var controlTrough: Color { pick("#221b18", "#e4ddd4") }
+    static var controlElevated: Color { pick("#3b302b", "#ffffff") }
+    static var inkActiveBg: Color { pick("#f5efe8", "#261e1a") }
+    static var inkActiveFg: Color { pick("#261e1a", "#f7f4f1") }
+    static var borderNormal: Color { pick("#574b46", "#d0c7bc") }
+    static var borderSubtle: Color { pick("#483d38", "#e2dad0") }
     static var textPrimary: Color { pick("#f7f4f1", "#261e1a") }
     static var textSecondary: Color { pick("#ddd2cc", "#4e443e") }
     static var textMuted: Color { pick("#b6a9a2", "#6e625a") }

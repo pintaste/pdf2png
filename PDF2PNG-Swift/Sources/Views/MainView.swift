@@ -155,19 +155,25 @@ struct MainView: View {
         }
     }
 
-    // MARK: - Breathable 2-Row Settings Panel
+    // MARK: - Settings Panel (Proposal D: Recessed Segmented + Isomorphic Slider + Ink-Inverted Presets)
 
     private var settingsPanel: some View {
         VStack(spacing: 10) {
-            // Row 1: Full-width mode selector (no cramped side-by-side squeeze)
-            HStack(spacing: 4) {
-                modeChip(lang.localized("settings.qualityFirst"), active: appState.settings.qualityFirst) { appState.settings.qualityFirst = true }
-                modeChip(lang.localized("settings.sizeLimit"), active: !appState.settings.qualityFirst) { appState.settings.qualityFirst = false }
+            // Row 1: Proper recessed trough + elevated active thumb
+            HStack(spacing: 2) {
+                modeChip(lang.localized("settings.qualityFirst"), active: appState.settings.qualityFirst) {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    appState.settings.qualityFirst = true
+                }
+                modeChip(lang.localized("settings.sizeLimit"), active: !appState.settings.qualityFirst) {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    appState.settings.qualityFirst = false
+                }
             }
-            .padding(3).background(ThemeColors.backgroundInput).cornerRadius(8)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(ThemeColors.borderSubtle, lineWidth: 1))
+            .padding(2.5)
+            .background(ThemeColors.controlTrough).cornerRadius(8)
 
-            // Row 2: Parameter controls + quick presets (smooth unticked slider)
+            // Row 2 & 3: Isomorphic smooth slider + integrated unit box + restrained ink-inverted presets
             if appState.settings.qualityFirst {
                 VStack(spacing: 8) {
                     HStack(spacing: 10) {
@@ -175,11 +181,15 @@ struct MainView: View {
                             appState.settings.maxDPI = ConversionSettings.clampDPI(Int((v / 10).rounded()) * 10)
                         }), in: Double(ConversionSettings.minAllowedDPI)...Double(ConversionSettings.maxAllowedDPI))
                             .controlSize(.small).tint(ThemeColors.pickerAccent)
-                        CompactNumericField(value: $appState.settings.maxDPI, format: { "\($0)" }, parse: { Int($0).map(ConversionSettings.clampDPI) }).frame(width: 52, height: 24)
-                        Text(lang.localized("settings.dpi")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
+                        CompactNumericField(
+                            value: $appState.settings.maxDPI,
+                            unit: lang.localized("settings.dpi"),
+                            format: { "\($0)" },
+                            parse: { Int($0).map(ConversionSettings.clampDPI) }
+                        ).frame(width: 82, height: 28)
                     }
                     HStack(spacing: 6) {
-                        ForEach([150, 300, 600, 1200], id: \.self) { dpi in
+                        ForEach([150, 300, 600, 1200, 2400], id: \.self) { dpi in
                             presetChip("\(dpi)", active: appState.settings.maxDPI == dpi) {
                                 NSApp.keyWindow?.makeFirstResponder(nil)
                                 appState.settings.maxDPI = dpi
@@ -189,25 +199,35 @@ struct MainView: View {
                 }
             } else {
                 VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text(lang.localized("settings.maxSize")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textSecondary)
-                        Spacer()
-                        CompactNumericField(value: $appState.settings.maxSizeMB, format: ConversionSettings.formatSizeMB, parse: { Double($0).flatMap { $0.isFinite ? ConversionSettings.clampSizeMB($0) : nil } }).frame(width: 64, height: 24)
-                        Text(lang.localized("settings.mb")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
+                    HStack(spacing: 10) {
+                        Slider(value: Binding(
+                            get: { min(20.0, max(1.0, appState.settings.maxSizeMB)) },
+                            set: { v in appState.settings.maxSizeMB = ConversionSettings.clampSizeMB((v * 2).rounded() / 2) }
+                        ), in: 1.0...20.0)
+                            .controlSize(.small).tint(ThemeColors.pickerAccent)
+                        CompactNumericField(
+                            value: $appState.settings.maxSizeMB,
+                            unit: lang.localized("settings.mb"),
+                            format: ConversionSettings.formatSizeMB,
+                            parse: { Double($0).flatMap { $0.isFinite ? ConversionSettings.clampSizeMB($0) : nil } }
+                        ).frame(width: 82, height: 28)
                     }
                     HStack(spacing: 6) {
-                        ForEach([2.0, 5.0, 10.0], id: \.self) { mb in
-                            presetChip("\(ConversionSettings.formatSizeMB(mb)) MB", active: abs(appState.settings.maxSizeMB - mb) < 0.001) { appState.settings.maxSizeMB = mb }
+                        ForEach([1.0, 2.0, 5.0, 10.0], id: \.self) { mb in
+                            presetChip("\(ConversionSettings.formatSizeMB(mb)) MB", active: abs(appState.settings.maxSizeMB - mb) < 0.001) {
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                appState.settings.maxSizeMB = mb
+                            }
                         }
                     }
                 }
             }
 
-            // Row 3: Optional page range filter + transparent background toggle
+            // Row 4: Uniform 28pt utility row (Pages + Ink-inverted Transparent toggle)
             HStack(spacing: 8) {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Text(lang.localized("settings.pages"))
-                        .font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textSecondary)
+                        .font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
                     TextField(lang.localized("settings.pagesPlaceholder"), text: $appState.settings.pageRange)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(ThemeColors.textPrimary)
@@ -217,23 +237,29 @@ struct MainView: View {
                         }.buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 8).frame(height: 24)
-                .background(ThemeColors.backgroundInput).cornerRadius(6)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(
-                    PageRangeParser.isValidSyntax(appState.settings.pageRange) ? ThemeColors.borderNormal : ThemeColors.error,
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(ThemeColors.controlElevated).cornerRadius(8)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                    PageRangeParser.isValidSyntax(appState.settings.pageRange) ? ThemeColors.borderSubtle : ThemeColors.error,
                     lineWidth: 1
                 ))
 
-                Button { appState.settings.transparentBackground.toggle() } label: {
-                    HStack(spacing: 4) {
+                Button {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    appState.settings.transparentBackground.toggle()
+                } label: {
+                    HStack(spacing: 5) {
                         Image(systemName: "checkerboard.rectangle").font(.system(size: 11))
                         Text(lang.localized("settings.transparent")).font(.system(size: 11, weight: appState.settings.transparentBackground ? .semibold : .medium))
                     }
-                    .foregroundColor(appState.settings.transparentBackground ? ThemeColors.onAccent : ThemeColors.textSecondary)
-                    .padding(.horizontal, 8).frame(height: 24)
-                    .background(appState.settings.transparentBackground ? ThemeColors.accent : ThemeColors.backgroundSecondary)
-                    .cornerRadius(6)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(appState.settings.transparentBackground ? ThemeColors.accent : ThemeColors.borderSubtle, lineWidth: 1))
+                    .foregroundColor(appState.settings.transparentBackground ? ThemeColors.inkActiveFg : ThemeColors.textSecondary)
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .background(appState.settings.transparentBackground ? ThemeColors.inkActiveBg : ThemeColors.controlElevated)
+                    .cornerRadius(8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                        appState.settings.transparentBackground ? ThemeColors.inkActiveBg : ThemeColors.borderSubtle,
+                        lineWidth: 1
+                    ))
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .help(lang.localized("settings.transparentHint"))
@@ -248,19 +274,20 @@ struct MainView: View {
     private func modeChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundColor(active ? ThemeColors.textPrimary : ThemeColors.textMuted)
+                .foregroundColor(active ? ThemeColors.textPrimary : ThemeColors.textSecondary)
                 .frame(maxWidth: .infinity).padding(.vertical, 5)
-                .background(active ? ThemeColors.backgroundSecondary : .clear).cornerRadius(6)
+                .background(active ? ThemeColors.controlElevated : .clear).cornerRadius(6)
+                .shadow(color: active ? Color.black.opacity(theme.isDarkMode ? 0.35 : 0.10) : .clear, radius: 2, y: 1)
         }.buttonStyle(PressScaleButtonStyle())
     }
 
     private func presetChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
-                .foregroundColor(active ? ThemeColors.onAccent : ThemeColors.textSecondary)
-                .frame(maxWidth: .infinity).padding(.vertical, 4)
-                .background(active ? ThemeColors.accent : ThemeColors.backgroundSecondary).cornerRadius(6)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? ThemeColors.accent : ThemeColors.borderSubtle, lineWidth: 1))
+                .foregroundColor(active ? ThemeColors.inkActiveFg : ThemeColors.textSecondary)
+                .frame(maxWidth: .infinity).padding(.vertical, 5)
+                .background(active ? ThemeColors.inkActiveBg : ThemeColors.controlElevated).cornerRadius(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? ThemeColors.inkActiveBg : ThemeColors.borderSubtle, lineWidth: 1))
         }.buttonStyle(PressScaleButtonStyle())
     }
 
