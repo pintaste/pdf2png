@@ -37,8 +37,8 @@ struct SettingsView: View {
 
                 card(lang.localized("settingsView.qualitySettings")) {
                     Picker(lang.localized("settingsView.outputMode"), selection: $appState.settings.qualityFirst) {
-                        Text(lang.localized("settings.sizeLimit")).tag(false)
                         Text(lang.localized("settings.qualityFirst")).tag(true)
+                        Text(lang.localized("settings.sizeLimit")).tag(false)
                     }.pickerStyle(.segmented).labelsHidden()
 
                     if !appState.settings.qualityFirst {
@@ -62,15 +62,16 @@ struct SettingsView: View {
 
                     dpiSlider(label: lang.localized("settingsView.maxDPI"), valueText: "\(appState.settings.maxDPI)") {
                         Slider(value: Binding(get: { Double(appState.settings.maxDPI) }, set: { v in
-                            let dpi = Int(v.rounded()); appState.settings.maxDPI = dpi
+                            let dpi = ConversionSettings.clampDPI(Int((v / 10).rounded()) * 10); appState.settings.maxDPI = dpi
                             if !appState.settings.qualityFirst && appState.settings.minDPI > dpi { appState.settings.minDPI = dpi }
-                        }), in: Double(ConversionSettings.minAllowedDPI)...Double(ConversionSettings.maxAllowedDPI), step: 10)
+                        }), in: Double(ConversionSettings.minAllowedDPI)...Double(ConversionSettings.maxAllowedDPI))
                     }
 
                     if !appState.settings.qualityFirst {
                         dpiSlider(label: lang.localized("settingsView.minDPI"), valueText: "\(appState.settings.effectiveMinDPI)") {
-                            Slider(value: Binding(get: { Double(appState.settings.effectiveMinDPI) }, set: { appState.settings.minDPI = min(Int($0.rounded()), appState.settings.maxDPI) }),
-                                   in: Double(ConversionSettings.minAllowedDPI)...Double(max(ConversionSettings.minAllowedDPI + 1, appState.settings.maxDPI)), step: 10)
+                            Slider(value: Binding(get: { Double(appState.settings.effectiveMinDPI) }, set: {
+                                appState.settings.minDPI = min(ConversionSettings.clampDPI(Int(($0 / 10).rounded()) * 10), appState.settings.maxDPI)
+                            }), in: Double(ConversionSettings.minAllowedDPI)...Double(max(ConversionSettings.minAllowedDPI + 1, appState.settings.maxDPI)))
                                 .disabled(appState.settings.maxDPI <= ConversionSettings.minAllowedDPI)
                         }
                     }
@@ -114,6 +115,7 @@ struct SettingsView: View {
             .padding(16)
         }
         .frame(width: 440, height: 520)
+        .navigationTitle(lang.localized("settings.title"))
         .background(ThemeColors.backgroundPrimary)
         .tint(ThemeColors.pickerAccent)
         .preferredColorScheme(theme.isDarkMode ? .dark : .light)

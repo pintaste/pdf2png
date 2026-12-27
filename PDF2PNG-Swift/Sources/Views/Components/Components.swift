@@ -69,7 +69,13 @@ struct BorderlessWindowConfigurator: NSViewRepresentable {
         func configure() {
             guard let w = window, configuredWindow !== w else { return }
             configuredWindow = w
-            w.styleMask = [.borderless, .miniaturizable, .closable, .resizable]
+            // Keep .titled + .fullSizeContentView so NSWindow.canBecomeKey stays true for TextField focus & shortcuts.
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            w.titleVisibility = .hidden
+            w.titlebarAppearsTransparent = true
+            w.standardWindowButton(.closeButton)?.isHidden = true
+            w.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            w.standardWindowButton(.zoomButton)?.isHidden = true
             w.isMovableByWindowBackground = true; w.backgroundColor = .clear; w.isOpaque = false; w.hasShadow = true
             w.contentView?.wantsLayer = true; w.contentView?.layer?.backgroundColor = .clear
             w.contentView?.layer?.cornerRadius = cornerRadius; w.contentView?.layer?.masksToBounds = true
@@ -213,6 +219,7 @@ struct FileItemView: View {
                     .lineLimit(isErrorExpanded ? nil : 2)
                     .fixedSize(horizontal: false, vertical: isErrorExpanded)
             }
+            .help(failedMessage ?? (completedURLs != nil ? lang.localized("action.revealInFinder") : url.path))
             Spacer(minLength: 4)
             trailingControls
         }
@@ -226,7 +233,6 @@ struct FileItemView: View {
             if let urls = completedURLs { onReveal?(urls) }
             else if failedMessage != nil { withAnimation(.easeOut(duration: 0.16)) { isErrorExpanded.toggle() } }
         }
-        .help(failedMessage ?? (completedURLs != nil ? lang.localized("action.revealInFinder") : url.path))
 
         if let dragURL = dragTargetURL {
             row.onDrag { NSItemProvider(object: dragURL as NSURL) }

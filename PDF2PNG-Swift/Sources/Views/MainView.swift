@@ -31,6 +31,7 @@ struct MainView: View {
         }
         .preferredColorScheme(theme.isDarkMode ? .dark : .light)
         .background(ThemeColors.backgroundPrimary)
+        .ignoresSafeArea(.container, edges: .top)
         .background(BorderlessWindowConfigurator())
         .fileImporter(isPresented: $appState.showFilePicker, allowedContentTypes: [.pdf, .folder], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { appState.addFiles(urls) }
@@ -67,7 +68,7 @@ struct MainView: View {
                 Text(lang.localized("app.subtitle"))
                     .font(.system(size: 12, weight: .regular)).foregroundColor(ThemeColors.textSecondary)
             }
-            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, isSettingsExpanded ? 12 : 20)
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, isSettingsExpanded ? 10 : 18)
 
             if isSettingsExpanded { settingsPanel.clipped() }
 
@@ -86,7 +87,7 @@ struct MainView: View {
                         .scaleEffect(isDropZoneTargeted ? 1.06 : 1.0)
                         .animation(panelSpring, value: isDropZoneTargeted)
                 }
-                .frame(maxWidth: .infinity, minHeight: 164, maxHeight: 196)
+                .frame(maxWidth: .infinity, minHeight: isSettingsExpanded ? 112 : 164, maxHeight: isSettingsExpanded ? 136 : 196)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -102,22 +103,24 @@ struct MainView: View {
                     Text(lang.localized("app.dropHint2")).font(.system(size: 12)).foregroundColor(ThemeColors.textMuted)
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 16)
+            .padding(.horizontal, 16).padding(.top, isSettingsExpanded ? 12 : 18).padding(.bottom, 12)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
-            // Current mode pill lets users verify or toggle settings before dropping files
-            Button { withAnimation(panelSpring) { isSettingsExpanded.toggle() } } label: {
-                HStack(spacing: 6) {
-                    Text(currentModeSummary).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(ThemeColors.textSecondary)
-                    Image(systemName: isSettingsExpanded ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundColor(ThemeColors.textMuted)
+            // Current mode pill lets users verify or toggle settings before dropping files (hidden while panel is open)
+            if !isSettingsExpanded {
+                Button { withAnimation(panelSpring) { isSettingsExpanded.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Text(currentModeSummary).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(ThemeColors.textSecondary)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundColor(ThemeColors.textMuted)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(ThemeColors.backgroundSecondary).cornerRadius(8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(ThemeColors.borderSubtle, lineWidth: 1))
                 }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(ThemeColors.backgroundSecondary).cornerRadius(8)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ThemeColors.borderSubtle, lineWidth: 1))
+                .buttonStyle(PressScaleButtonStyle())
+                .padding(.bottom, 16)
             }
-            .buttonStyle(PressScaleButtonStyle())
-            .padding(.bottom, 16)
         }
     }
 
@@ -164,19 +167,23 @@ struct MainView: View {
             .padding(3).background(ThemeColors.backgroundInput).cornerRadius(8)
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(ThemeColors.borderSubtle, lineWidth: 1))
 
-            // Row 2: Parameter controls + quick presets
+            // Row 2: Parameter controls + quick presets (smooth unticked slider)
             if appState.settings.qualityFirst {
                 VStack(spacing: 8) {
                     HStack(spacing: 10) {
-                        Slider(value: Binding(get: { Double(appState.settings.maxDPI) }, set: { appState.settings.maxDPI = Int($0.rounded()) }),
-                               in: Double(ConversionSettings.minAllowedDPI)...Double(ConversionSettings.maxAllowedDPI), step: 10)
+                        Slider(value: Binding(get: { Double(appState.settings.maxDPI) }, set: { v in
+                            appState.settings.maxDPI = ConversionSettings.clampDPI(Int((v / 10).rounded()) * 10)
+                        }), in: Double(ConversionSettings.minAllowedDPI)...Double(ConversionSettings.maxAllowedDPI))
                             .controlSize(.small).tint(ThemeColors.pickerAccent)
                         CompactNumericField(value: $appState.settings.maxDPI, format: { "\($0)" }, parse: { Int($0).map(ConversionSettings.clampDPI) }).frame(width: 52, height: 24)
                         Text(lang.localized("settings.dpi")).font(.system(size: 11, weight: .medium)).foregroundColor(ThemeColors.textMuted)
                     }
                     HStack(spacing: 6) {
                         ForEach([150, 300, 600, 1200], id: \.self) { dpi in
-                            presetChip("\(dpi)", active: appState.settings.maxDPI == dpi) { appState.settings.maxDPI = dpi }
+                            presetChip("\(dpi)", active: appState.settings.maxDPI == dpi) {
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                appState.settings.maxDPI = dpi
+                            }
                         }
                     }
                 }
@@ -241,7 +248,7 @@ struct MainView: View {
     private func modeChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundColor(active ? ThemeColors.pickerAccent : ThemeColors.textMuted)
+                .foregroundColor(active ? ThemeColors.textPrimary : ThemeColors.textMuted)
                 .frame(maxWidth: .infinity).padding(.vertical, 5)
                 .background(active ? ThemeColors.backgroundSecondary : .clear).cornerRadius(6)
         }.buttonStyle(PressScaleButtonStyle())

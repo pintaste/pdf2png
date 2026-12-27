@@ -269,7 +269,7 @@ enum TaskStatus: Sendable {
         case .completed(let r):
             let sz = ByteCountFormatter.string(fromByteCount: Int64(r.totalSizeBytes), countStyle: .file)
             let t = r.renderTimeMs < 1000 ? "\(Int(r.renderTimeMs))ms" : String(format: "%.1fs", r.renderTimeMs / 1000)
-            return "\(L10n.string("status.completed")) (\(sz), \(r.dpiDisplay)DPI, \(t))"
+            return "\(L10n.string("status.completed")) (\(sz), \(r.dpiDisplay) DPI, \(t))"
         case .failed(let e): return "\(L10n.string("status.failed")): \(e)"
         case .cancelled: return L10n.string("status.cancelled")
         }
