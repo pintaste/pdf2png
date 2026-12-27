@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.0] - 2026-12-27
+
+### 重大更新 - 引擎重写、液态玻璃图标与全面 macOS 体验升级
+
+### Performance & Architecture
+- **并行无损 PNG 编码器 (`FastPNGEncoder`)**：以 `Accelerate/vImage`（NEON SIMD）+ 原地 `Sub` 滤镜 + 多核原始 `libz`（`Z_SYNC_FLUSH`/`Z_FINISH` + `adler32_combine`）取代串行 `CGImageDestination`，支持 24-bit RGB 与直通 32-bit RGBA 透明输出，常见场景提速 **5.8×–309.6×**
+- **低探针优先 + 对数割线 DPI 搜索**：优先低分辨率探针快速检出最小 DPI 冲突，再以幂律外推 + 对数割线插值（含周期二分兜底）逼近最优 DPI
+- **无状态高并发核心 (`PDFConverter`)**：移除全局共享状态，按任务隔离 `CGPDFDocument`（共享 mmap 内存映射），精确遵守 ISO 32000-1 `cropBox ∩ mediaBox` 与顺时针 `/Rotate` 矩阵
+- **代码精简**：核心与视图代码精简重构，测试扩展至 **51 项**（含全历史 Bug 属性测试、形式化不变量验证与 v5.0 端到端单测）
+
+### Added
+- **全新 macOS 液态玻璃应用图标**：1024px 母版与完整 10 档 Retina `AppIcon.icns`（`PDF ➔ PNG` 金色叠层设计）
+- **透明背景 PNG 导出**：GUI 开关 + CLI `--transparent`，经 `vImageUnpremultiplyData_RGBA8888` 输出标准 32-bit 直通 RGBA PNG
+- **页码范围导出**：支持 `1`、`1, 3-5`、`2-`、`-3`（兼容中英文标点），GUI 输入框 + CLI `--pages`
+- **加密 PDF 密码解锁**：自动放行仅权限加密文档，受用户密码保护文档在 GUI 弹出原生密码框（密码仅存内存绝不落盘），CLI 支持 `--password`
+- **一键复制 PNG 到剪贴板**：已完成行支持悬停按钮复制与全局 `⌘C`（不拦截文本框编辑），同时写入无损 `.png` 与 `.tiff`
+- **文件夹递归拖放与批量导入**：后台线程安全展开目录（跳过隐藏文件、macOS Package 与符号链接环，内置数量上限保护），CLI 同步支持传入目录
+- **工程与发布自动化**：新增 `scripts/package.sh`（支持 `--universal` / `--zip` / `--install`）与 `.github/workflows/ci.yml`
+
+### Improved
+- **1 步直出与原地局部重试**：默认直接输出到当前目录（顶部菜单随时切换），单行/批量失败原地重试并保留已完成项与同名去重保护
+- **拖出 PNG & 直达 Finder**：已完成行点击或悬停按钮高亮定位，并支持 `.onDrag` 直接拖出生成的 PNG 或文件夹
+- **冷启动 Dock/打开方式修复**：引入 `OpenFileInbox` 缓冲冷启动传入 URL 并在 `Window` 单窗口下安全接管
+- **UI/UX 细节打磨**：重构两行透气参数面板、统一暖棕/羊皮纸风格 `SettingsView`、可访问 macOS 红黄按钮、`PressScaleButtonStyle` 按压反馈、窗口自由缩放、非 PDF 拖入聚合提示
+
+---
+
 ## [4.3.0] - 2026-01-18
 
 ### 重大更新 - 完全迁移到 Swift 原生实现

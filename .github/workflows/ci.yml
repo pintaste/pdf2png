@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Swift tests
+        working-directory: PDF2PNG-Swift
+        run: swift test
+
+      - name: Build, package, and verify app bundle
+        run: |
+          chmod +x scripts/package.sh
+          ./scripts/package.sh --zip
+          /usr/bin/codesign --verify --deep --strict dist/PDF2PNG.app
+          ./dist/PDF2PNG.app/Contents/MacOS/PDF2PNG --version

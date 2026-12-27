@@ -6,57 +6,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PDF2PNG 是一个 PDF 到 PNG 的高清转换工具，采用 **Swift 原生实现**，专为 macOS 平台打造。
 
-- **技术栈**: Swift 5.9+ + SwiftUI + PDFKit
+- **技术栈**: Swift 5.9+ + SwiftUI + CoreGraphics + Accelerate (`vImage`) + `zlib`
 - **平台**: macOS 13.0+
 - **构建**: Swift Package Manager (SPM)
-- **特色**: 原生性能、深色模式、双语支持、智能 DPI 算法
+- **特色**: 原生性能、并条无损 PNG 编码、对数割线 DPI 搜索、GUI + CLI 双模式、深色模式、双语支持
 
 ## 常用命令
 
-### 开发环境
+### 常用命令
 
 ```bash
-# 编译项目
-cd PDF2PNG-Swift
-swift build
+# 编译与测试（51 项）
+cd PDF2PNG-Swift && swift test
 
-# 运行测试
-swift test
+# 一键打包 dist/PDF2PNG.app、生成 ZIP 并替换 /Applications/PDF2PNG.app
+./scripts/package.sh --zip --install
 
-# 生成 Xcode 项目
-swift package generate-xcodeproj
-```
-
-### 构建 Release 版本
-
-```bash
-cd PDF2PNG-Swift
-swift build -c release
-```
-
-### 打包为独立应用
-
-```bash
-cd PDF2PNG-Swift
-
-# 1. 构建 Release 版本
-swift build -c release
-
-# 2. 创建 .app 目录结构
-mkdir -p dist/PDF2PNG.app/Contents/{MacOS,Resources}
-
-# 3. 复制可执行文件
-cp .build/release/PDF2PNG dist/PDF2PNG.app/Contents/MacOS/
-
-# 4. 复制资源 bundle
-cp -r .build/release/PDF2PNG_PDF2PNG.bundle dist/PDF2PNG.app/Contents/Resources/
-
-# 5. 复制 Info.plist
-cp Info.plist dist/PDF2PNG.app/Contents/
-
-# 6. 压缩发布
-cd dist
-zip -r PDF2PNG-Swift-macOS.zip PDF2PNG.app
+# 构建 Apple Silicon + Intel 通用二进制
+./scripts/package.sh --universal --zip
 ```
 
 ## 核心架构
@@ -67,106 +34,88 @@ zip -r PDF2PNG-Swift-macOS.zip PDF2PNG.app
 PDF2PNG-Swift/
 ├── Sources/
 │   ├── App/
-│   │   ├── PDF2PNGApp.swift      # 应用入口 (@main)
-│   │   └── AppState.swift        # 全局状态管理 (@MainActor)
+│   │   ├── PDF2PNGApp.swift      # 同步 @main 入口路由（CLI/GUI）+ SwiftUI App + 菜单命令
+│   │   ├── AppState.swift        # 全局状态管理 (@MainActor，同步批次抢占 + 单调状态机)
+│   │   └── CLIHandler.swift      # 纯函数 CLIArgumentParser + CLIHandler
 │   ├── Core/
-│   │   └── PDFConverter.swift    # PDF 转换核心 (actor)
+│   │   ├── FastPNGEncoder.swift  # 并行条带 RFC 2083 PNG 编码器 (vImage SIMD + libz Z_SYNC_FLUSH)
+│   │   └── PDFConverter.swift    # 无状态 Sendable 转换核心（隔离 CGPDFDocument + 对数割线搜索）
+│   ├── Localization/
+│   │   └── LanguageManager.swift # 线程安全 LocalizationStore + L10n + @MainActor LanguageManager
 │   ├── Models/
-│   │   ├── ConversionTask.swift  # 任务模型 + TaskStatus
-│   │   ├── ConversionSettings.swift # 转换设置
-│   │   └── AppError.swift        # 错误定义
+│   │   └── Models.swift          # AppInfo + ConversionSettings + PendingFile + ConversionTask + TaskStatus
+│   ├── Theme/
+│   │   └── Theme.swift           # Color(hex:) + @MainActor ThemeManager + ThemeColors
 │   ├── Views/
-│   │   ├── MainView.swift        # 主界面 (~1100行)
-│   │   └── SettingsView.swift    # 设置界面
+│   │   ├── MainView.swift        # 主界面（原生 .preferredColorScheme + 拖放/设置/列表）
+│   │   ├── SettingsView.swift    # 设置界面
+│   │   └── Components/
+│   │       └── Components.swift  # PDFDropHelper + CompactNumericField + BorderlessWindowConfigurator + FileItemView + 图标按钮
 │   └── Resources/
 │       ├── en.lproj/Localizable.strings      # 英文本地化
 │       └── zh-Hans.lproj/Localizable.strings # 中文本地化
-├── Package.swift                 # SPM 包配置
-├── Info.plist                    # 应用配置
+├── Tests/
+│   ├── PDFConverterTests.swift
+│   ├── ConversionSettingsAndCLITests.swift
+│   ├── AppStateAndLocalizationTests.swift
+│   ├── PropertyTests.swift               # 全历史 Bug 确定性随机属性测试
+│   ├── InvariantVerificationTests.swift  # 形式化不变量验证与可执行反例
+│   └── V5FeaturesTests.swift             # 透明 PNG、页码范围、加密解锁、冷启动、剪贴板与目录展开
+├── Assets/AppIcon-1024.png
+├── Info.plist
+├── Package.swift                 # SPM 单目标包配置（保留 PDF2PNG_PDF2PNG.bundle + 链接 libz）
 └── README.md                     # Swift 版本详细文档
 ```
 
 ### 关键类和结构
 
-#### PDFConverter (actor)
-PDF 转换核心，使用 Actor 保证线程安全：
+#### PDFConverter & FastPNGEncoder
+- `PDFConverter` (`Sendable struct`)：无共享可变状态，按任务隔离 `CGPDFDocument`（共享 mmap `Data`），采用自适应页级/条带级并发；显式处理 ISO 32000-1 `cropBox ∩ mediaBox`、顺时针 `/Rotate` 变换、页码范围筛选（`PageRangeParser`）与加密 PDF 解锁（优先空串放行权限加密，用户密码按需解锁且绝不落盘）；同批次输出名通过 `resolveOutputBaseNames`（支持 `reservedPerDir` 保留任务避让）做大小写不敏感去重。
+- `FastPNGEncoder`：使用 `vImageConvert_RGBA8888toRGB888`（24-bit RGB）或 `vImageUnpremultiplyData_RGBA8888`（32-bit 直通 RGBA 透明底）+ 原地从右向左 `Sub` 过滤（按 `bpp` 步长）+ 多核 `libz` 原始 deflate（`Z_SYNC_FLUSH`/`Z_FINISH` + `adler32_combine`）输出标准 sRGB + `pHYs` DPI 元数据无损 PNG。
 
-```swift
-actor PDFConverter {
-    func convert(pdfURL: URL, settings: ConversionSettings, progress: @escaping (String) -> Void) async throws -> ConversionResult
+#### 大小限制低探针优先 + 对数割线 DPI 搜索（72–2400 DPI）
 
-    private func convertPage(page: PDFPage, settings: ConversionSettings) async throws -> (URL, Int)
-
-    private func renderPage(page: PDFPage, dpi: Int) async throws -> Data
-}
-```
-
-#### 五步 DPI 算法（大小限制模式）
-
-1. **初始尝试** (`maxDPI`) - 直接尝试最高质量
-2. **渐进降低** - 使用 0.95 安全系数逐步降低
-3. **二分精调** - 在可行范围内精确定位（精度 5 DPI）
-4. **向上逼近** - 从下限向上微调（步长 15 DPI）
-5. **强制验证** - 最终确认并应急降档（最低 18 DPI）
+1. **低探针优先 (`effectiveMinDPI`)** - 先以低开销渲染最小 DPI，冲突立即报错且不覆盖已有文件
+2. **幂律外推 + 对数割线插值** - 跳过昂贵的 `maxDPI` 渲染直接逼近目标 DPI，每 3 步强制二分中点保 $O(\log \Delta)$ 最坏收敛
+3. **原子写入** - 严格按内存 `data.count <= maxSizeBytes` 校验后原子写盘
 
 #### AppState (@MainActor)
-全局状态管理，所有 UI 更新在主线程：
+全局状态管理，使用同步 `beginBatch` 抢占 + `conversionGeneration` 代次校验 + 单调状态机（终态吸收、进度不倒退）防止双击重入、即时取消死锁和延迟进度覆盖。
 
-```swift
-@MainActor
-class AppState: ObservableObject {
-    @Published var tasks: [ConversionTask] = []
-    @Published var isConverting = false
-    @Published var settings = ConversionSettings()
-    // ...
-}
-```
+#### LocalizationStore / L10n / LanguageManager
+- `LocalizationStore` + `L10n`：使用 `NSLock` 保护当前语言 `Bundle`，供后台渲染错误、CLI 与视图线程安全查表。
+- `LanguageManager` (`@MainActor ObservableObject`)：驱动 SwiftUI 视图与菜单栏（`AppMenuCommands`）实时刷新。
+- **重要**：资源包加载顺序为 `Bundle.main` → `Contents/Resources/PDF2PNG_PDF2PNG.bundle` → 可执行文件同级 `PDF2PNG_PDF2PNG.bundle` → 兜底 `Bundle.module`。
 
-#### LanguageManager (ObservableObject)
-运行时语言切换管理：
+### UI 组件（Sources/Views/Components/Components.swift）
 
-```swift
-class LanguageManager: ObservableObject {
-    static let shared = LanguageManager()
-    @Published var currentLanguage: String
-    @Published private(set) var bundle: Bundle
-
-    func toggleLanguage() // 切换中英文
-    func localized(_ key: String) -> String // 获取本地化字符串
-}
-```
-
-**重要**: 本地化文件加载逻辑（MainView.swift:99-137）：
-1. 优先从 `Bundle.main` 加载（打包后的应用）
-2. 尝试从 `PDF2PNG_PDF2PNG.bundle` 加载资源
-3. 回退到 `Bundle.module`（开发时使用）
-
-### UI 组件（MainView.swift）
-
-- **LanguageToggleButton** - 地球图标语言切换
-- **ThemeToggleButton** - 月亮/太阳图标主题切换
-- **ThemedNSSlider** - 自适应主题的滑块（NSViewRepresentable）
-- **ThemedNumberField** - 自适应主题的数字输入（NSViewRepresentable）
-- **FileRowView** - 文件列表行组件
+- **CompactNumericField** - 原生 SwiftUI 紧凑数字输入框（`.monospacedDigit()`，自动适配深浅色）
+- **MacControlButtons / IconToggleButton / PressScaleButtonStyle** - 可访问窗口控制点（带原生 hover 符号）与按压微反馈
+- **FileItemView** - 悬停复制 PNG / 定位 Finder、`.onDrag` 原生拖出产物、失败行展开详情与单行重试/解锁
+- **PasswordPromptSheet** - 加密 PDF 内存级解锁弹窗
+- **PDFDropHelper** - `DispatchGroup` 批量聚合拖拽解析（保序、准确统计非 PDF 跳过数）
+- **BorderlessWindowConfigurator** - 挂载时配置无边框可缩放圆角窗口
 
 ### 并发模型
 
-- **AppState**: `@MainActor` 确保所有 UI 更新在主线程
-- **PDFConverter**: `actor` 保证转换操作线程安全
-- **Task**: 使用 Swift Concurrency 异步处理转换任务
+- **AppState / OpenFileInbox**: `@MainActor` 确保所有 UI 更新与冷启动 URL 缓冲在主线程；文件夹递归展开（`PDFFileExpander`）在 `Task.detached` 后台执行
+- **PDFConverter**: 无状态 `Sendable struct`，通过 `withThrowingTaskGroup` 有界并行渲染页面
+- **FastPNGEncoder**: `DispatchQueue.concurrentPerform` 条带级并行编码
 
 ## 代码修改指南
 
 ### 修改转换参数
 
-在 `ConversionSettings.swift` 中修改默认值：
+在 `PDF2PNG-Swift/Sources/Models/Models.swift` 中的 `ConversionSettings` 修改默认值（注意同步维护 `init(from:)` 的 `decodeIfPresent` 向后兼容）：
 
 ```swift
-struct ConversionSettings {
-    var maxDPI: Int = 600        // 默认最大 DPI
-    var minDPI: Int = 150        // 默认最小 DPI
-    var maxSizeMB: Int = 5       // 默认文件大小限制
+struct ConversionSettings: Codable, Equatable, Sendable {
+    var maxDPI: Int = 600
+    var minDPI: Int = 150
+    var maxSizeMB: Double = 5.0
     var qualityFirst: Bool = false
+    var transparentBackground: Bool = false
+    var pageRange: String = ""
 }
 ```
 
@@ -193,11 +142,12 @@ struct ConversionSettings {
 
 3. 在代码中使用：
    ```swift
-   // 方法 1: 运行时本地化（推荐）
-   Text(LanguageManager.shared.localized("new.feature.title"))
+   // SwiftUI 视图中（响应语言切换）
+   Text(languageManager.localized("new.feature.title"))
 
-   // 方法 2: 编译时本地化
-   Text(String(localized: "new.feature.title", bundle: LanguageManager.shared.bundle))
+   // 非 UI / 后台线程 / 错误描述中（线程安全）
+   L10n.string("new.feature.title")
+   L10n.format("error.fileNotFound", path)
    ```
 
 ### 多线程注意事项
@@ -254,24 +204,21 @@ swift test --filter PDFConverterTests
 
 ## 发布流程
 
-1. 更新版本号（`Info.plist` 中的 `CFBundleShortVersionString`）
-2. 构建 Release 版本
-3. 打包为 .app
-4. 压缩为 ZIP
-5. 创建 GitHub Release
-6. 上传 `PDF2PNG-Swift-macOS.zip`
+1. 同步更新 `PDF2PNG-Swift/Info.plist` 与 `Models.swift` 中的 `AppInfo.fallbackVersion`
+2. 更新 `CHANGELOG.md`
+3. 执行 `./scripts/package.sh --zip --install`（或加 `--universal` 构建双架构通用包）
+4. 创建 Git Tag 与 GitHub Release，上传 `dist/PDF2PNG-Swift-macOS.zip`
 
 ## 已知问题与注意事项
 
-1. **本地化 Bundle 路径** - 打包后需要从 `Bundle.main` 或 `PDF2PNG_PDF2PNG.bundle` 加载
-2. **SPM 目录名** - 编译后可能是小写（`zh-hans.lproj`），需兼容处理
-3. **最低 DPI 限制** - 大小限制模式下，绝对最小值为 18 DPI
-4. **NSSlider 主题** - 需要显式设置 `NSAppearance` 以支持深色模式
+1. **本地化 Bundle 路径** - 禁止在业务代码中直接写 `bundle: .module`，统一使用 `L10n` / `LanguageManager` 以兼容 `.app` 分发与 SPM 开发环境
+2. **签名路径** - 打包脚本显式调用 `/usr/bin/codesign`，避免环境中第三方同名 `codesign` 拒绝 `--deep`
+3. **密码安全** - 加密 PDF 密码仅保存在 `AppState` 内存字典中（删/清文件立即清除），禁止写入 `ConversionSettings`、`UserDefaults` 或日志
+4. **深色/浅色主题** - 根视图统一设置 `.preferredColorScheme(theme.isDarkMode ? .dark : .light)`，原生 SwiftUI `Slider` / `TextField` 自动适配外观
 
 ## 版本历史
 
-- **v4.2.0** (2025-12-27) - 修复大小限制算法，DPI 范围显示，重新开始按钮
-- **v4.1.0** (2025-12-26) - 双语支持（中/英），深色模式
-- **v4.0.0** (2025-12-26) - 首个 Swift 原生版本
+- **v5.0.0** (2026-12-27) - 并行 PNG 编码重写、液态玻璃图标、UI/UX Polish、透明底 RGBA、页码范围、加密 PDF 解锁、剪贴板复制、文件夹递归拖放与 CI/一键打包
+- **v4.3.0** (2026-01-18) - 彻底移除 Python，100% Swift 原生实现
 
-查看完整版本历史：[PDF2PNG-Swift/README.md](PDF2PNG-Swift/README.md)
+查看完整版本历史：[CHANGELOG.md](CHANGELOG.md)

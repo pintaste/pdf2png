@@ -1,118 +1,87 @@
-# PDF2PNG Swift 原生版
+# PDF2PNG Swift 原生版 (v5.0.0)
 
-macOS 原生 PDF 到 PNG 转换工具，使用 Swift + PDFKit 构建。
+macOS 原生高清 PDF 转 PNG 工具，使用 Swift + SwiftUI + CoreGraphics + Accelerate (`vImage`) + `zlib` 构建。
 
 ## 特性
 
-- **原生性能**：基于 macOS PDFKit，比 Python 版本快 55%（扫描文档快 6-9 倍）
-- **轻量体积**：应用仅 ~5MB（Python 版本 ~80MB）
-- **即时启动**：启动时间 <0.5 秒
-- **现代 UI**：SwiftUI 构建的原生 macOS 界面
-- **智能压缩**：自动调整 DPI 以满足文件大小限制，支持应急降档至 18 DPI
-- **批量处理**：支持多文件拖放和批量转换
-- **双语支持**：中文/英文界面切换
-- **深色模式**：完整的深色/浅色主题支持
+- **极致性能**：多核并行无损 PNG 编码（`vImage` NEON + `libz`）+ 低探针优先对数割线 DPI 搜索
+- **高质量与透明底**：72–2400 DPI 渲染，支持 24-bit RGB（白底）与 32-bit 直通 RGBA 透明背景
+- **页码范围 & 加密解锁**：支持 `1, 3-5` / `2-` / `-3` 页码筛选，自动解锁权限加密文档，用户密码文档支持弹窗 / CLI `--password`
+- **原生 macOS 交互**：1 步直出转换、单窗口冷启动接收、文件夹递归拖放、`⌘C` 一键复制 PNG、结果行直接拖出 PNG、原地单行重试
+- **双语 & 深色模式**：中/英运行时切换与深浅色主题自适应
 
 ## 系统要求
 
 - macOS 13.0 (Ventura) 或更高版本
 - Apple Silicon 或 Intel Mac
 
-## 构建
-
-### 使用 Swift Package Manager
+## 构建与打包
 
 ```bash
-cd PDF2PNG-Swift
-swift build -c release
+# 运行全部测试（51 项）
+cd PDF2PNG-Swift && swift test
+
+# 一键打包 dist/PDF2PNG.app（支持 --universal / --zip / --install）
+cd .. && ./scripts/package.sh --zip --install
 ```
 
-### 使用 Xcode
-
-1. 打开 `PDF2PNG-Swift` 目录
-2. 双击 `Package.swift` 在 Xcode 中打开
-3. 选择 `Product > Build` 或按 `Cmd+B`
-
-## 使用方法
-
-### GUI 模式
-
-直接运行应用，然后：
-1. 拖放 PDF 文件到窗口
-2. 或点击"选择文件"按钮
-3. 调整转换设置（可选）
-4. 点击"开始转换"
-
-### 命令行模式
+## 命令行模式
 
 ```bash
-# 基本转换
-./PDF2PNG input.pdf
+# 基本转换（支持单文件、多文件或整个文件夹）
+./PDF2PNG input.pdf ./pdfs_folder -o output_dir
 
-# 指定输出目录
-./PDF2PNG input.pdf -o output_dir
+# 质量优先 + 指定页码 + 透明背景 + 加密解锁
+./PDF2PNG input.pdf -q --max-dpi 600 --pages "1,3-5" --transparent --password "secret" -o output_dir
 
-# 质量优先模式
-./PDF2PNG input.pdf -q
-
-# 指定 DPI
-./PDF2PNG input.pdf --max-dpi 1200
-
-# 批量转换
-./PDF2PNG *.pdf -o output_dir
+# 大小限制模式（指定安全/激进计算方式）
+./PDF2PNG input.pdf --max-size 5 --mode safe -o output_dir
 ```
 
 ## 转换设置
 
 | 设置 | 说明 | 默认值 |
 |------|------|--------|
-| 最大 DPI | 输出图像的最大分辨率 | 600 |
-| 最小 DPI | 降低质量时的下限 | 150 |
-| 最大文件大小 | 单个 PNG 的大小限制 | 5 MB |
-| 质量优先 | 忽略大小限制，使用最高 DPI | 关闭 |
-
-## 性能对比
-
-基于真实 PDF 文件测试（8 种不同类型）：
-
-| 文档类型 | Swift 加速比 |
-|---------|-------------|
-| 扫描文档 | **5.75-9.19x** |
-| 学术论文 | **4.18x** |
-| 商业文档 | **1.60-1.90x** |
-| 数据报告 | **1.56x** |
-| 演示文稿 | **1.24x** |
+| 最大 DPI | 输出图像的最大分辨率（72–2400） | 600 |
+| 最小 DPI | 大小限制模式下的最低分辨率 | 150 |
+| 最大文件大小 | 单个 PNG 的大小上限（0.01–100 MB） | 5 MB |
+| 质量优先 | 忽略大小限制，直接使用最高 DPI | 关闭 |
+| 页码范围 | 可选页码表达式（如 `1, 3-5`） | 全部页面 |
+| 透明背景 | 输出 32-bit 直通 RGBA PNG | 关闭 |
 
 ## 项目结构
 
 ```
 PDF2PNG-Swift/
+├── Assets/AppIcon-1024.png
+├── Info.plist
+├── Package.swift
 ├── Sources/
 │   ├── App/
-│   │   ├── PDF2PNGApp.swift      # 应用入口
-│   │   └── AppState.swift        # 状态管理
+│   │   ├── PDF2PNGApp.swift      # 入口路由（CLI/GUI）、OpenFileInbox、单窗口与菜单
+│   │   ├── AppState.swift        # 状态管理、局部重试、剪贴板与内存密码管理
+│   │   └── CLIHandler.swift      # CLI 解析与执行
 │   ├── Core/
-│   │   └── PDFConverter.swift    # PDF 转换核心
+│   │   ├── FastPNGEncoder.swift  # 多核并行无损 PNG 编码器 (RGB24 + 直通 RGBA32)
+│   │   └── PDFConverter.swift    # 无状态转换核心（页码范围 + 密码解锁 + 对数割线搜索）
+│   ├── Localization/
+│   │   └── LanguageManager.swift # 线程安全运行时双语管理
 │   ├── Models/
-│   │   ├── ConversionTask.swift  # 任务模型
-│   │   ├── ConversionSettings.swift
-│   │   └── AppError.swift        # 错误定义
+│   │   └── Models.swift          # 设置模型、PageRangeParser、PDFFileExpander
+│   ├── Theme/
+│   │   └── Theme.swift           # 暖棕/羊皮纸主题与调色板
 │   ├── Views/
-│   │   ├── MainView.swift        # 主界面
-│   │   └── SettingsView.swift    # 设置界面
+│   │   ├── MainView.swift        # 主界面（空态/工作态/设置面板/密码弹窗）
+│   │   ├── SettingsView.swift    # 设置界面
+│   │   └── Components/Components.swift
 │   └── Resources/
+│       ├── AppIcon.icns          # 10 档 Retina 应用图标
 │       ├── en.lproj/             # 英文本地化
 │       └── zh-Hans.lproj/        # 中文本地化
-├── Tests/
-└── Package.swift
+└── Tests/                        # 51 项单测、属性测试、不变量验证与 v5.0 特性测试
 ```
 
-## 更新日志
-
-### v4.2.0
-- 🐛 修复大小限制算法，确保文件绝不超过限制
-- ✨ Size Limit 模式显示 DPI 范围（如 `18-150DPI`）
-- ✨ 任务完成后"重新开始"按钮可用
+完整更新记录见根目录 [CHANGELOG.md](../CHANGELOG.md)。
 - 🎨 优化状态文字颜色饱和度，提升可读性
 
 ### v4.1.0

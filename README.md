@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="PDF2PNG-Swift/Assets/AppIcon-1024.png" width="128" height="128" alt="PDF2PNG App Icon">
+</p>
+
 # PDF2PNG
 
 高清 PDF 转 PNG 转换工具 - Swift 原生 macOS 应用
@@ -11,14 +15,12 @@
 
 ## ✨ 特性
 
-- **🎯 原生体验** - Swift + SwiftUI 构建，完美融入 macOS 生态
-- **📐 高清输出** - DPI 范围 18-2400，支持专业级打印质量
-- **🤖 智能算法** - 五步 DPI 优化算法，自动满足文件大小要求
-- **⚡ 批量处理** - 多文件并行转换，实时进度显示
-- **🎨 双模式** - 质量优先 / 大小限制，按需切换
-- **🌓 深色模式** - 完整支持 macOS 深色/浅色主题
-- **🌍 双语界面** - 中文 / English 运行时切换
-- **📦 轻量级** - 应用大小仅 ~250KB，无需 Python 环境
+- **⚡ 极致性能** - CoreGraphics + `Accelerate/vImage` NEON SIMD + 多核并行无损 PNG 编码（`libz`），配合低探针优先 + 对数割线 DPI 搜索
+- **📐 高清与透明底** - 72–2400 DPI 专业渲染，支持标准 RGB（白底）与 32-bit 直通 RGBA 透明背景 PNG 导出
+- **📄 页码范围与加密解锁** - 按需导出指定页（如 `1, 3-5`、`2-`），支持加密 PDF 原生弹窗/CLI 解锁（密码仅存内存）
+- **🖱️ 原生 macOS 工作流** - 1 步直出转换、拖入文件夹递归展开、一键复制 PNG 到剪贴板（`⌘C`）、从结果行直接拖出 PNG 到其他应用、单行原地重试
+- **🌓 深浅色与双语** - 原生深色/浅色主题，中文 / English 运行时秒切，GUI + CLI 双模式
+- **📦 极简轻量** - 零外部依赖，单可执行文件打包，51 项自动化测试覆盖核心算法与边界条件
 
 ## 🚀 快速开始
 
@@ -47,26 +49,40 @@ mv PDF2PNG.app /Applications/
 - macOS 13.0+
 - Xcode 15.0+ 或 Swift 5.9+
 
-**构建步骤：**
+**构建与打包为 .app：**
 
 ```bash
-cd PDF2PNG-Swift
-swift build -c release
+# 仅打包 dist/PDF2PNG.app
+./scripts/package.sh
+
+# 打包并安装到 /Applications/PDF2PNG.app
+./scripts/package.sh --install
+
+# 构建 Apple Silicon + Intel 通用二进制并生成发布 ZIP
+./scripts/package.sh --universal --zip
 ```
-
-**打包为 .app：**
-
-参考 `PDF2PNG-Swift/README.md` 中的详细说明。
 
 ## 🚀 使用方法
 
-### 拖放转换
+### 拖放转换（GUI）
 
-1. 启动 PDF2PNG.app
-2. 将 PDF 文件拖放到黄色区域
-3. 选择转换模式（质量优先 / 大小限制）
-4. 调整 DPI 设置
-5. 点击「开始转换」
+1. 启动 PDF2PNG.app（或直接将 PDF 拖到 Dock 图标 / 右键「打开方式」）
+2. 将 PDF 文件或整个文件夹拖放到窗口
+3. 按需展开设置面板调整模式（质量优先 / 大小限制）、DPI、页码范围或透明底开关
+4. 点击「开始转换」或按 `⌘↩` 直接输出；完成后可点击定位 Finder、按 `⌘C` 复制 PNG 或直接拖出图片
+
+### 命令行模式（CLI）
+
+```bash
+# 基本转换（也支持直接传文件夹）
+/Applications/PDF2PNG.app/Contents/MacOS/PDF2PNG input.pdf -o ./out
+
+# 质量优先 + 指定页码 + 透明背景 + 加密 PDF 解锁
+/Applications/PDF2PNG.app/Contents/MacOS/PDF2PNG slides.pdf -q --max-dpi 600 --pages "1,3-5" --transparent --password "secret" -o ./out
+
+# 大小限制模式（5 MB 上限，安全模式 1000² 字节/MB）
+/Applications/PDF2PNG.app/Contents/MacOS/PDF2PNG report.pdf --max-size 5 --mode safe -o ./out
+```
 
 ### 转换模式
 
@@ -76,9 +92,9 @@ swift build -c release
 - 适合专业印刷
 
 **大小限制模式**
-- 智能调整 DPI 满足文件大小要求
-- 五步优化算法：初始尝试 → 渐进降低 → 二分精调 → 向上逼近 → 强制验证
-- 默认限制：5 MB（可调整 2-50 MB）
+- 精确二分查找最优 DPI（1 DPI 精度），严格满足文件大小要求
+- 支持安全模式（1000² 字节/MB）与激进模式（1024² 字节/MB）
+- 默认限制：5 MB（可调整 0.01–100 MB）
 
 ## 🎛️ DPI 参考
 
@@ -96,71 +112,64 @@ swift build -c release
 PDF2PNG-Swift/
 ├── Sources/
 │   ├── App/
-│   │   ├── PDF2PNGApp.swift      # 应用入口
-│   │   └── AppState.swift        # 全局状态管理
+│   │   ├── PDF2PNGApp.swift      # 应用入口（CLI/GUI 路由 + 菜单）
+│   │   ├── AppState.swift        # 全局状态管理
+│   │   └── CLIHandler.swift      # 命令行解析与执行
 │   ├── Core/
-│   │   └── PDFConverter.swift    # PDF 转换核心（五步 DPI 算法）
+│   │   ├── FastPNGEncoder.swift  # 多核并行无损 PNG 编码器 (vImage + libz)
+│   │   └── PDFConverter.swift    # PDF 转换核心（CoreGraphics + 对数割线 DPI 搜索）
+│   ├── Localization/
+│   │   └── LanguageManager.swift # 线程安全运行时双语切换
 │   ├── Models/
-│   │   ├── ConversionTask.swift  # 任务模型
-│   │   ├── ConversionSettings.swift # 转换设置
-│   │   └── AppError.swift        # 错误定义
+│   │   └── Models.swift          # 设置与任务模型
+│   ├── Theme/
+│   │   └── Theme.swift           # 深浅色主题与调色板
 │   ├── Views/
-│   │   ├── MainView.swift        # 主界面（拖放、文件列表、控制）
-│   │   └── SettingsView.swift    # 设置界面
+│   │   ├── MainView.swift        # 主界面
+│   │   ├── SettingsView.swift    # 设置界面
+│   │   └── Components/Components.swift # 可复用组件（输入框、拖放、按钮、窗口配置）
 │   └── Resources/
+│       ├── AppIcon.icns                      # macOS 液态玻璃应用图标
 │       ├── en.lproj/Localizable.strings      # 英文本地化
 │       └── zh-Hans.lproj/Localizable.strings # 中文本地化
-├── Package.swift                 # SPM 包配置
-├── Info.plist                    # 应用配置
-└── README.md                     # Swift 版本文档
+├── Assets/AppIcon-1024.png       # 1024px 图标母版
+├── Tests/                        # 51 项单元测试、属性测试与不变量验证
+├── Info.plist                    # 应用元数据与 PDF 关联声明
+├── Package.swift                 # SPM 单目标配置
+└── README.md                     # Swift 开发者文档
+scripts/package.sh                # 一键构建、签名、打包与本机安装脚本
+.github/workflows/ci.yml          # macOS CI 自动测试与打包验证
 ```
 
 ## ⚙️ 核心技术
 
-- **Swift** - 类型安全的现代语言
-- **SwiftUI** - 声明式 UI 框架
-- **PDFKit** - macOS 原生 PDF 渲染
-- **Concurrency** - Actor 并发模型
-- **SPM** - Swift Package Manager
+- **Swift 5.9+ & Swift Concurrency** - 无状态高并发渲染管道与单调状态机
+- **SwiftUI** - 原生声明式 macOS 13+ 单窗口界面
+- **CoreGraphics + Accelerate (`vImage`) + `zlib`** - NEON 加速像素转换与多核并行无损 PNG 编码
+- **SPM** - Swift Package Manager 零第三方依赖构建
 
 ## 🔧 开发
 
-### 运行测试
-
 ```bash
-cd PDF2PNG-Swift
-swift test
-```
+# 运行全部 51 项测试
+cd PDF2PNG-Swift && swift test
 
-### 构建 Release 版本
-
-```bash
-swift build -c release
-```
-
-### 生成 Xcode 项目
-
-```bash
-swift package generate-xcodeproj
+# 一键打包并替换本机 /Applications/PDF2PNG.app
+./scripts/package.sh --install
 ```
 
 ## 📄 许可证
 
 MIT License - 详见 [LICENSE](LICENSE)
 
-## 🙏 致谢
-
-- [PDFKit](https://developer.apple.com/documentation/pdfkit) - macOS 原生 PDF 框架
-- [Swift](https://swift.org/) - Apple 开源编程语言
-
 ---
 
 ## 🗂️ 版本历史
 
-**最新版本：v4.2.0** (2025-12-27)
-- ✅ 修复大小限制算法和 DPI 范围显示
-- ✅ 支持中英文双语
-- ✅ 支持深色模式
-- ✅ 完整迁移到 Swift 原生实现
+**最新版本：v5.0.0** (2026-12-27)
+- ⚡ 全新并行无损 PNG 编码器 + 低探针优先对数割线 DPI 搜索
+- 🎨 全新 macOS 液态玻璃应用图标与全面 UI/UX 打磨
+- ✨ 支持透明背景 RGBA PNG、页码范围导出、加密 PDF 解锁、剪贴板一键复制与文件夹递归拖放
+- 🛡️ 51 项自动化测试 + 一键打包脚本 + GitHub Actions CI
 
-查看完整 [Changelog](PDF2PNG-Swift/README.md)
+查看完整 [CHANGELOG.md](CHANGELOG.md)

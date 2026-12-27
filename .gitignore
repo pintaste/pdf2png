@@ -16,12 +16,14 @@
 *.xcodeproj
 *.xcworkspace
 DerivedData/
+dist/
 
 # SPM
 Package.resolved
 
 # Test Files
 *.png
+!PDF2PNG-Swift/Assets/AppIcon-1024.png
 *.pdf
 
 # Serena AI Tool
