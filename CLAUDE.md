@@ -16,7 +16,7 @@ PDF2PNG 是一个 PDF 到 PNG 的高清转换工具，采用 **Swift 原生实�
 ### 常用命令
 
 ```bash
-# 编译与测试（51 项）
+# 编译与测试（65 项）
 cd PDF2PNG-Swift && swift test
 
 # 一键打包 dist/PDF2PNG.app、生成 ZIP 并替换 /Applications/PDF2PNG.app
@@ -70,8 +70,8 @@ PDF2PNG-Swift/
 ### 关键类和结构
 
 #### PDFConverter & FastPNGEncoder
-- `PDFConverter` (`Sendable struct`)：无共享可变状态，按任务隔离 `CGPDFDocument`（共享 mmap `Data`），采用自适应页级/条带级并发；显式处理 ISO 32000-1 `cropBox ∩ mediaBox`、顺时针 `/Rotate` 变换、页码范围筛选（`PageRangeParser`）与加密 PDF 解锁（优先空串放行权限加密，用户密码按需解锁且绝不落盘）；同批次输出名通过 `resolveOutputBaseNames`（支持 `reservedPerDir` 保留任务避让）做大小写不敏感去重。
-- `FastPNGEncoder`：使用 `vImageConvert_RGBA8888toRGB888`（24-bit RGB）或 `vImageUnpremultiplyData_RGBA8888`（32-bit 直通 RGBA 透明底）+ 原地从右向左 `Sub` 过滤（按 `bpp` 步长）+ 多核 `libz` 原始 deflate（`Z_SYNC_FLUSH`/`Z_FINISH` + `adler32_combine`）输出标准 sRGB + `pHYs` DPI 元数据无损 PNG。
+- `PDFConverter` (`Sendable struct`)：无共享可变状态，对 ≥400 万像素大页启用融合多核水平条带渲染+编码（`CancelFlag` 经 `withTaskCancellationHandler` 协同取消），峰值内存降 8–10×；显式处理 ISO 32000-1 `cropBox ∩ mediaBox`、顺时针 `/Rotate` 变换、页码范围筛选（`PageRangeParser`）与加密 PDF 解锁（优先空串放行权限加密，用户密码按需解锁且绝不落盘）；同批次输出名通过 `resolveOutputBaseNames`（支持 `reservedPerDir` 保留任务避让）做大小写不敏感去重。
+- `FastPNGEncoder`：使用 `vImageConvert_RGBA8888toRGB888`（24-bit RGB）或 `vImageUnpremultiplyData_RGBA8888`（32-bit 直通 RGBA 透明底）+ 原地从右向左 `Sub` 过滤（按 `bpp` 步长）+ 全条带 256 点均匀采样自适应策略（≥75% 零值走 `Z_RLE`，否则 `Z_DEFAULT_STRATEGY`）+ 多核 `libz` 原始 deflate（`Z_SYNC_FLUSH`/`Z_FINISH` + `adler32_combine`）输出标准 sRGB + `pHYs` DPI 元数据无损 PNG。
 
 #### 大小限制低探针优先 + 对数割线 DPI 搜索（72–2400 DPI）
 

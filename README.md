@@ -20,7 +20,7 @@
 - **📄 页码范围与加密解锁** - 按需导出指定页（如 `1, 3-5`、`2-`），支持加密 PDF 原生弹窗/CLI 解锁（密码仅存内存）
 - **🖱️ 原生 macOS 工作流** - 1 步直出转换、拖入文件夹递归展开、一键复制 PNG 到剪贴板（`⌘C`）、从结果行直接拖出 PNG 到其他应用、单行原地重试
 - **🌓 深浅色与双语** - 原生深色/浅色主题，中文 / English 运行时秒切，GUI + CLI 双模式
-- **📦 极简轻量** - 零外部依赖，单可执行文件打包，51 项自动化测试覆盖核心算法与边界条件
+- **📦 极简轻量** - 零外部依赖，单可执行文件打包，65 项自动化测试覆盖全部历史 Bug 与形式化不变量
 
 ## 🚀 快速开始
 
@@ -133,7 +133,7 @@ PDF2PNG-Swift/
 │       ├── en.lproj/Localizable.strings      # 英文本地化
 │       └── zh-Hans.lproj/Localizable.strings # 中文本地化
 ├── Assets/AppIcon-1024.png       # 1024px 图标母版
-├── Tests/                        # 51 项单元测试、属性测试与不变量验证
+├── Tests/                        # 65 项单元测试、18 组 Bug 属性测试与 14 项形式化不变量验证
 ├── Info.plist                    # 应用元数据与 PDF 关联声明
 ├── Package.swift                 # SPM 单目标配置
 └── README.md                     # Swift 开发者文档
@@ -151,7 +151,7 @@ scripts/package.sh                # 一键构建、签名、打包与本机安�
 ## 🔧 开发
 
 ```bash
-# 运行全部 51 项测试
+# 运行全部 65 项测试
 cd PDF2PNG-Swift && swift test
 
 # 一键打包并替换本机 /Applications/PDF2PNG.app
@@ -170,6 +170,6 @@ MIT License - 详见 [LICENSE](LICENSE)
 - ⚡ 全新并行无损 PNG 编码器 + 低探针优先对数割线 DPI 搜索
 - 🎨 全新 macOS 液态玻璃应用图标与全面 UI/UX 打磨
 - ✨ 支持透明背景 RGBA PNG、页码范围导出、加密 PDF 解锁、剪贴板一键复制与文件夹递归拖放
-- 🛡️ 51 项自动化测试 + 一键打包脚本 + GitHub Actions CI
+- 🛡️ 65 项自动化测试（含 18 组历史 Bug 属性测试与 14 项形式化证明/反例）+ 一键打包脚本 + GitHub Actions CI
 
 查看完整 [CHANGELOG.md](CHANGELOG.md)

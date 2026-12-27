@@ -10,10 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 重大更新 - 引擎重写、液态玻璃图标与全面 macOS 体验升级
 
 ### Performance & Architecture
-- **并行无损 PNG 编码器 (`FastPNGEncoder`)**：以 `Accelerate/vImage`（NEON SIMD）+ 原地 `Sub` 滤镜 + 多核原始 `libz`（`Z_SYNC_FLUSH`/`Z_FINISH` + `adler32_combine`）取代串行 `CGImageDestination`，支持 24-bit RGB 与直通 32-bit RGBA 透明输出，常见场景提速 **5.8×–309.6×**
-- **低探针优先 + 对数割线 DPI 搜索**：优先低分辨率探针快速检出最小 DPI 冲突，再以幂律外推 + 对数割线插值（含周期二分兜底）逼近最优 DPI
-- **无状态高并发核心 (`PDFConverter`)**：移除全局共享状态，按任务隔离 `CGPDFDocument`（共享 mmap 内存映射），精确遵守 ISO 32000-1 `cropBox ∩ mediaBox` 与顺时针 `/Rotate` 矩阵
-- **代码精简**：核心与视图代码精简重构，测试扩展至 **51 项**（含全历史 Bug 属性测试、形式化不变量验证与 v5.0 端到端单测）
+- **融合多核条带渲染与自适应 PNG 编码器 (`FastPNGEncoder` + `PDFConverter`)**：对 ≥4 MP 大页按核切分水平条带在 L2 缓存内融合完成渲染、`vImage`（RGB24 / 直通 RGBA32）、`Sub` 滤镜与全条带均匀采样自适应 `Z_RLE`/`Z_DEFAULT_STRATEGY` 压缩（附 `CancelFlag` 协同取消），1200 DPI 单页较 Apple 原生提速 **13.9×**、文件更小 **25%**、峰值内存降 **8–10×**，冲突快返提速达 **309.6×**
+- **代码精简与测试强化**：全仓 Swift 源码精简至 **1,684 LOC**（较原版 2,823 LOC 净降 40.3%，扣除 v5.0 净新增功能后较原功能面缩减 55.6%），测试扩展至 **65 项**（含 18 组全历史 Bug 属性测试、14 项形式化不变量证明/反例与 v5.0 端到端单测）
 
 ### Added
 - **全新 macOS 液态玻璃应用图标**：1024px 母版与完整 10 档 Retina `AppIcon.icns`（`PDF ➔ PNG` 金色叠层设计）

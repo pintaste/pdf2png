@@ -18,7 +18,7 @@ macOS 原生高清 PDF 转 PNG 工具，使用 Swift + SwiftUI + CoreGraphics + 
 ## 构建与打包
 
 ```bash
-# 运行全部测试（51 项）
+# 运行全部测试（65 项）
 cd PDF2PNG-Swift && swift test
 
 # 一键打包 dist/PDF2PNG.app（支持 --universal / --zip / --install）
@@ -78,7 +78,7 @@ PDF2PNG-Swift/
 │       ├── AppIcon.icns          # 10 档 Retina 应用图标
 │       ├── en.lproj/             # 英文本地化
 │       └── zh-Hans.lproj/        # 中文本地化
-└── Tests/                        # 51 项单测、属性测试、不变量验证与 v5.0 特性测试
+└── Tests/                        # 65 项单测、18 组 Bug 属性测试与 14 项形式化不变量验证
 ```
 
 完整更新记录见根目录 [CHANGELOG.md](../CHANGELOG.md)。

@@ -443,4 +443,345 @@ final class PropertyTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: png2.path))
         XCTAssertNotEqual(try Data(contentsOf: png1), try Data(contentsOf: png2))
     }
+
+    // MARK: - Bug #11: Partial retry isolates pendingFiles, guards completed tasks, deduplicates retained outputs, and scopes batch reveal
+
+    @MainActor
+    func testProperty_Bug11_PartialRetryIsolationBasenameProtectionAndBatchScopedReveal() async throws {
+        var rng = SeededRNG(seed: 0xB06_0011)
+        let goodSeed = tempDir.appendingPathComponent("retry_seed.pdf")
+        try makeNoisyPDF(at: goodSeed, seed: 77, pages: 1, size: CGSize(width: 48, height: 48))
+
+        for trial in 0..<8 {
+            let outDir = tempDir.appendingPathComponent("b11_out_\(trial)", isDirectory: true)
+            let count = rng.int(in: 2...4)
+            var pdfs: [URL] = []
+            var brokenFlags: [Bool] = []
+            for i in 0..<count {
+                let sub = tempDir.appendingPathComponent("b11_t\(trial)_d\(i)", isDirectory: true)
+                try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+                let pdf = sub.appendingPathComponent("SameName.pdf")
+                let broken = (i == count - 1) ? true : rng.bool()
+                if broken { try Data("corrupt-\(i)".utf8).write(to: pdf) }
+                else { try FileManager.default.copyItem(at: goodSeed, to: pdf) }
+                pdfs.append(pdf); brokenFlags.append(broken)
+            }
+            let extraPending = tempDir.appendingPathComponent("b11_extra_\(trial).pdf")
+            try FileManager.default.copyItem(at: goodSeed, to: extraPending)
+
+            let state = AppState(settings: ConversionSettings(maxDPI: 72, qualityFirst: true, outputDirectory: outDir), persistSettings: false)
+            state.addFiles(pdfs)
+            await state.runConversion(outputDirectory: outDir, openOutputInFinder: false)
+            state.addFiles([extraPending]) // unrelated pending item must never be touched by retry
+
+            // Property 1: retrying any already-completed task is a strict no-op
+            if let doneTask = state.tasks.first(where: { if case .completed = $0.status { return true }; return false }) {
+                await state.runRetryTask(doneTask.id, outputDirectory: outDir, openOutputInFinder: false)
+                XCTAssertEqual(state.pendingFiles.map(\.url), [extraPending.standardizedFileURL])
+            }
+
+            // Property 2: retrying while still broken produces EMPTY lastBatchOutputURLs (never leaks earlier completed outputs!)
+            await state.runRetryFailed(outputDirectory: outDir, openOutputInFinder: false)
+            XCTAssertTrue(state.lastBatchOutputURLs.isEmpty, "trial \(trial): failed retry leaked previous batch outputs")
+            XCTAssertTrue(state.lastBatchHadFailures)
+            XCTAssertEqual(state.pendingFiles.map(\.url), [extraPending.standardizedFileURL])
+
+            // Property 3: after repairing broken PDFs, retry succeeds AND all output filenames across retained+retried are distinct
+            for (pdf, broken) in zip(pdfs, brokenFlags) where broken { try Data(contentsOf: goodSeed).write(to: pdf) }
+            await state.runRetryFailed(outputDirectory: outDir, openOutputInFinder: false)
+            XCTAssertFalse(state.hasFailedOrCancelledTasks)
+            XCTAssertEqual(state.pendingFiles.map(\.url), [extraPending.standardizedFileURL])
+            let allOutNames = state.completedOutputURLs.map { $0.lastPathComponent.lowercased() }
+            XCTAssertEqual(allOutNames.count, count, "trial \(trial)")
+            XCTAssertEqual(Set(allOutNames).count, count, "trial \(trial): retry overwrote retained output: \(allOutNames)")
+        }
+    }
+
+    // MARK: - Bug #12: DropCollector batches arbitrary multi-file drops into 1 exact-order callback
+
+    @MainActor
+    func testProperty_Bug12_DropCollectorBatchesArbitraryProviderCountsInExactOrder() throws {
+        var rng = SeededRNG(seed: 0xB06_0012)
+        for trial in 0..<20 {
+            let n = rng.int(in: 1...12)
+            var urls: [URL] = []
+            var expectedSkipped = 0
+            for i in 0..<n {
+                let isPDF = rng.bool()
+                let u = tempDir.appendingPathComponent("drop_\(trial)_\(i).\(isPDF ? "pdf" : "txt")")
+                try Data("x".utf8).write(to: u)
+                urls.append(u)
+                if !isPDF { expectedSkipped += 1 }
+            }
+            let providers = urls.map { NSItemProvider(object: $0 as NSURL) }
+            let exp = expectation(description: "drop_\(trial)")
+            var calls = 0, received: [URL] = []
+            XCTAssertTrue(PDFDropHelper.handleDrop(providers: providers) { got in
+                calls += 1; received = got; exp.fulfill()
+            })
+            wait(for: [exp], timeout: 3.0)
+            XCTAssertEqual(calls, 1, "trial \(trial): expected exactly 1 aggregated callback")
+            XCTAssertEqual(received, urls.map(\.standardizedFileURL), "trial \(trial): drop order corrupted")
+
+            let state = AppState(settings: .default, persistSettings: false)
+            state.addFiles(received)
+            XCTAssertEqual(state.pendingFiles.count, n - expectedSkipped)
+            if expectedSkipped > 0 {
+                XCTAssertTrue(state.toastMessage?.contains("\(expectedSkipped)") ?? false, "trial \(trial): toast missing count \(expectedSkipped)")
+            } else {
+                XCTAssertNil(state.toastMessage)
+            }
+        }
+    }
+
+    // MARK: - Bug #13: Cold-launch OpenFileInbox buffers without loss or reordering
+
+    @MainActor
+    func testProperty_Bug13_OpenFileInboxColdAndWarmLaunchNeverDropsOrReordersURLs() {
+        var rng = SeededRNG(seed: 0xB06_0013)
+        defer { OpenFileInbox.shared.reset() }
+        for trial in 0..<40 {
+            OpenFileInbox.shared.reset()
+            var expected: [URL] = []
+            let preBatches = rng.int(in: 0...4), postBatches = rng.int(in: 0...4)
+            var seq = 0
+            for _ in 0..<preBatches {
+                let batch = (0..<rng.int(in: 1...3)).map { _ -> URL in
+                    defer { seq += 1 }
+                    return tempDir.appendingPathComponent("inbox_\(trial)_\(seq).pdf").standardizedFileURL
+                }
+                expected.append(contentsOf: batch)
+                OpenFileInbox.shared.enqueue(batch)
+            }
+            var received: [URL] = []
+            OpenFileInbox.shared.attach { received.append(contentsOf: $0) }
+            for _ in 0..<postBatches {
+                let batch = (0..<rng.int(in: 1...3)).map { _ -> URL in
+                    defer { seq += 1 }
+                    return tempDir.appendingPathComponent("inbox_\(trial)_\(seq).pdf").standardizedFileURL
+                }
+                expected.append(contentsOf: batch)
+                OpenFileInbox.shared.enqueue(batch)
+            }
+            XCTAssertEqual(received, expected, "trial \(trial): inbox dropped or reordered URLs")
+        }
+    }
+
+    // MARK: - Bug #14: PageRangeParser grammar soundness & bounds safety
+
+    func testProperty_Bug14_PageRangeParserGrammarSoundnessAndBoundsSafety() throws {
+        var rng = SeededRNG(seed: 0xB06_0014)
+        for trial in 0..<150 {
+            let pageCount = rng.int(in: 1...40)
+            let tokenCount = rng.int(in: 1...6)
+            var parts: [String] = [], reference = Set<Int>()
+            for _ in 0..<tokenCount {
+                let kind = rng.int(in: 0...3)
+                switch kind {
+                case 0: // single page
+                    let p = rng.int(in: 1...pageCount)
+                    parts.append("\(p)"); reference.insert(p - 1)
+                case 1: // closed range (may extend past pageCount -> clamped)
+                    let lo = rng.int(in: 1...pageCount), hi = rng.int(in: lo...(pageCount + 5))
+                    let dash = rng.pick(["-", "–", " - "])
+                    parts.append("\(lo)\(dash)\(hi)")
+                    for p in lo...min(hi, pageCount) { reference.insert(p - 1) }
+                case 2: // open-ended N-
+                    let lo = rng.int(in: 1...pageCount)
+                    parts.append("\(lo)-")
+                    for p in lo...pageCount { reference.insert(p - 1) }
+                default: // open-start -N
+                    let hi = rng.int(in: 1...(pageCount + 3))
+                    parts.append("-\(hi)")
+                    for p in 1...min(hi, pageCount) { reference.insert(p - 1) }
+                }
+            }
+            let sep = rng.pick([",", ", ", "，"])
+            let spec = parts.joined(separator: sep)
+            XCTAssertTrue(PageRangeParser.isValidSyntax(spec), "trial \(trial): valid spec rejected: \(spec)")
+            let resolved = try PageRangeParser.resolve(spec, pageCount: pageCount)
+            XCTAssertEqual(resolved, reference.sorted(), "trial \(trial): mismatch for '\(spec)' on \(pageCount)p")
+            XCTAssertTrue(resolved.allSatisfy { (0..<pageCount).contains($0) })
+        }
+
+        // Malformed expressions must always fail both syntax check and resolve
+        let badSpecs = ["0", "0-5", "-0", "5-2", "10-1", "-", "1,,2", ",1", "1,", "1-2-3", "a", "1,a", "2--4"]
+        for bad in badSpecs {
+            XCTAssertFalse(PageRangeParser.isValidSyntax(bad), "malformed accepted: \(bad)")
+            XCTAssertThrowsError(try PageRangeParser.resolve(bad, pageCount: 20))
+        }
+    }
+
+    // MARK: - Bug #15: Transparent RGBA32 unpremultiply roundtrip + fused strip bit-exactness across /Rotate & CropBox
+
+    func testProperty_Bug15_TransparentRGBAAndFusedStripBitExactness() throws {
+        var rng = SeededRNG(seed: 0xB06_0015)
+        // 1. Random premultiplied RGBA buffers across random dimensions and strip counts
+        for trial in 0..<30 {
+            let w = rng.int(in: 1...97), h = rng.int(in: 1...97), strips = rng.int(in: 1...10)
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            for i in stride(from: 0, to: rgba.count, by: 4) {
+                let a = UInt8(rng.pick([0, 255, rng.int(in: 1...254)]))
+                rgba[i + 3] = a
+                if a > 0 {
+                    rgba[i] = UInt8(rng.int(in: 0...Int(a)))
+                    rgba[i + 1] = UInt8(rng.int(in: 0...Int(a)))
+                    rgba[i + 2] = UInt8(rng.int(in: 0...Int(a)))
+                }
+            }
+            let png = try XCTUnwrap(rgba.withUnsafeBufferPointer {
+                FastPNGEncoder.encodeRGBA($0.baseAddress!, width: w, height: h, bytesPerRow: w * 4, dpi: 150, includeAlpha: true, maxStrips: strips)
+            }, "trial \(trial)")
+            XCTAssertEqual(png[25], 6, "trial \(trial): expected RGBA colorType=6")
+            let decoded = try decodePremulRGBA(png)
+            XCTAssertEqual(decoded.w, w); XCTAssertEqual(decoded.h, h)
+            for i in stride(from: 0, to: rgba.count, by: 4) {
+                let a = rgba[i + 3]
+                XCTAssertEqual(decoded.px[i + 3], a, "trial \(trial): alpha mismatch")
+                let tol = (a == 0 || a == 255) ? 0 : 1
+                XCTAssertLessThanOrEqual(abs(Int(decoded.px[i]) - Int(rgba[i])), tol)
+                XCTAssertLessThanOrEqual(abs(Int(decoded.px[i + 1]) - Int(rgba[i + 1])), tol)
+                XCTAssertLessThanOrEqual(abs(Int(decoded.px[i + 2]) - Int(rgba[i + 2])), tol)
+            }
+        }
+
+        // 2. Fused multi-strip PDF render matches single-strip render BIT-FOR-BIT across all /Rotate angles, CropBox, and alpha!
+        for angle in [0, 90, 180, 270] {
+            for alpha in [false, true] {
+                let url = tempDir.appendingPathComponent("fused_\(angle)_\(alpha).pdf")
+                var media = CGRect(x: 0, y: 0, width: 120, height: 90)
+                var crop = CGRect(x: 10, y: 8, width: 96, height: 70)
+                let dict: [CFString: Any] = [
+                    kCGPDFContextMediaBox: Data(bytes: &media, count: MemoryLayout<CGRect>.size),
+                    kCGPDFContextCropBox: Data(bytes: &crop, count: MemoryLayout<CGRect>.size)
+                ]
+                let ctx = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &media, nil))
+                ctx.beginPDFPage(dict as CFDictionary)
+                ctx.setFillColor(CGColor(red: 0.9, green: 0.25, blue: 0.1, alpha: 0.6))
+                ctx.fill(CGRect(x: 15, y: 12, width: 50, height: 40))
+                ctx.setFillColor(CGColor(red: 0.1, green: 0.5, blue: 0.9, alpha: 1))
+                ctx.fillEllipse(in: CGRect(x: 40, y: 20, width: 48, height: 48))
+                ctx.endPDFPage(); ctx.closePDF()
+                // Patch /Rotate using PDFKit if non-zero
+                if angle != 0 {
+                    let data = try Data(contentsOf: url)
+                    var str = String(decoding: data, as: UTF8.self)
+                    if let r = str.range(of: "/Type /Page") { str.replaceSubrange(r, with: "/Type /Page /Rotate \(angle)") }
+                    try Data(str.utf8).write(to: url)
+                }
+                let pdfData = try Data(contentsOf: url)
+                let single = try PDFConverter.renderPage(pdfData: pdfData, pageIndex: 0, dpi: 150, transparentBackground: alpha, strips: 1)
+                let fused = try PDFConverter.renderPage(pdfData: pdfData, pageIndex: 0, dpi: 150, transparentBackground: alpha, strips: 7, forceStriped: true)
+                let d1 = try decodePremulRGBA(single), d2 = try decodePremulRGBA(fused)
+                XCTAssertEqual(d1.w, d2.w); XCTAssertEqual(d1.h, d2.h)
+                XCTAssertEqual(d1.px, d2.px, "Pixel mismatch between single-buffer and 7-strip fused render (angle=\(angle), alpha=\(alpha))")
+            }
+        }
+    }
+
+    // MARK: - Bug #16: Recursive folder expander symlink-cycle termination, package skip, & cap safety
+
+    func testProperty_Bug16_RecursiveFolderExpanderTerminationAndSafety() throws {
+        var rng = SeededRNG(seed: 0xB06_0016)
+        for trial in 0..<15 {
+            let root = tempDir.appendingPathComponent("exp_\(trial)", isDirectory: true)
+            let subA = root.appendingPathComponent("a", isDirectory: true)
+            let subB = root.appendingPathComponent("b", isDirectory: true)
+            let hidden = root.appendingPathComponent(".secret", isDirectory: true)
+            let appPkg = root.appendingPathComponent("Tool.app", isDirectory: true)
+            for d in [subA, subB, hidden, appPkg] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+
+            let nValid = rng.int(in: 2...8)
+            var validPaths = Set<URL>()
+            for i in 0..<nValid {
+                let targetDir = rng.bool() ? subA : subB
+                let u = targetDir.appendingPathComponent("doc_\(i).pdf").standardizedFileURL
+                try Data("pdf".utf8).write(to: u); validPaths.insert(u)
+            }
+            try Data("no".utf8).write(to: hidden.appendingPathComponent("h.pdf"))
+            try Data("no".utf8).write(to: appPkg.appendingPathComponent("p.pdf"))
+            // Mutual + parent symlink cycles
+            try FileManager.default.createSymbolicLink(at: subA.appendingPathComponent("to_root"), withDestinationURL: root)
+            try FileManager.default.createSymbolicLink(at: subA.appendingPathComponent("to_b"), withDestinationURL: subB)
+            try FileManager.default.createSymbolicLink(at: subB.appendingPathComponent("to_a"), withDestinationURL: subA)
+
+            let cap = rng.int(in: 1...nValid)
+            let res = PDFFileExpander.expand([root], maxFiles: cap)
+            XCTAssertLessThanOrEqual(res.pdfURLs.count, cap)
+            XCTAssertEqual(res.truncated, nValid > cap)
+            XCTAssertTrue(Set(res.pdfURLs).isSubset(of: validPaths), "trial \(trial): leaked hidden/package/symlink file")
+            XCTAssertEqual(res.pdfURLs.count, Set(res.pdfURLs).count)
+        }
+    }
+
+    // MARK: - Bug #17: Encrypted PDF password isolation & memory wipe
+
+    @MainActor
+    func testProperty_Bug17_EncryptedPDFPasswordNeverPersistsAndUnlocksCleanly() async throws {
+        var rng = SeededRNG(seed: 0xB06_0017)
+        let passwords = ["abc123", "P@ss!#99", "long-secret-key-2026", "space pass"]
+        for (i, pw) in passwords.enumerated() {
+            let url = tempDir.appendingPathComponent("enc_prop_\(i).pdf")
+            var box = CGRect(x: 0, y: 0, width: 60, height: 60)
+            let aux: [CFString: Any] = [kCGPDFContextUserPassword: pw, kCGPDFContextOwnerPassword: "owner_\(i)"]
+            let ctx = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, aux as CFDictionary))
+            ctx.beginPDFPage(nil); ctx.fill(box); ctx.endPDFPage(); ctx.closePDF()
+
+            let outDir = tempDir.appendingPathComponent("enc_prop_out_\(i)", isDirectory: true)
+            let state = AppState(settings: ConversionSettings(maxDPI: 72, qualityFirst: true, outputDirectory: outDir), persistSettings: false)
+            state.addFiles([url])
+            await state.runConversion(outputDirectory: outDir, openOutputInFinder: false)
+            let tid = try XCTUnwrap(state.tasks.first?.id)
+            XCTAssertEqual(state.passwordPromptTaskID, tid)
+
+            // Random wrong password fails and never persists in encoded settings
+            let wrong = "wrong_\(rng.int(in: 1000...9999))"
+            await state.submitPasswordAndRetry(wrong, for: tid, outputDirectory: outDir, openOutputInFinder: false)
+            XCTAssertTrue(state.passwordPromptWrongAttempt)
+            let tid2 = try XCTUnwrap(state.tasks.first?.id)
+            await state.submitPasswordAndRetry(pw, for: tid2, outputDirectory: outDir, openOutputInFinder: false)
+            XCTAssertNil(state.passwordPromptTaskID)
+            if case .completed = state.tasks[0].status { /* ok */ } else { XCTFail("Expected unlock with '\(pw)'") }
+
+            let encoded = String(decoding: try JSONEncoder().encode(state.settings), as: UTF8.self)
+            XCTAssertFalse(encoded.contains(pw), "Password leaked into ConversionSettings JSON!")
+            state.clearFiles()
+        }
+    }
+
+    // MARK: - Bug #18: Legacy v4 UserDefaults backward compatibility & AppInfo.displayVersion xctest guard
+
+    func testProperty_Bug18_LegacyV4SettingsDecodeAndDisplayVersionGuard() throws {
+        var rng = SeededRNG(seed: 0xB06_0018)
+        XCTAssertEqual(AppInfo.displayVersion, "v\(AppInfo.fallbackVersion)")
+        XCTAssertNotEqual(AppInfo.displayVersion, "v16.0")
+
+        for trial in 0..<50 {
+            let sz = rng.bool() ? Double(rng.int(in: -10...200)) : rng.double(in: 0.01...100)
+            let lo = rng.int(in: -50...3000), hi = rng.int(in: -50...3000)
+            let qf = rng.bool(), mode = rng.bool() ? "Safe (1000)" : "Aggressive (1024)"
+            let legacy = Data("""
+            {"maxSizeMB":\(sz),"minDPI":\(lo),"maxDPI":\(hi),"qualityFirst":\(qf),"sizeCalculationMode":"\(mode)"}
+            """.utf8)
+            let suite = "com.pdf2png.b18.\(trial).\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(legacy, forKey: "ConversionSettings")
+
+            let loaded = ConversionSettings.load(from: defaults)
+            XCTAssertTrue(loaded.isValid, "trial \(trial)")
+            XCTAssertFalse(loaded.transparentBackground)
+            XCTAssertEqual(loaded.pageRange, "")
+        }
+    }
+
+    private func decodePremulRGBA(_ png: Data) throws -> (w: Int, h: Int, px: [UInt8]) {
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+        let img = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        var buf = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try XCTUnwrap(CGContext(data: &buf, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        return (img.width, img.height, buf)
+    }
 }
